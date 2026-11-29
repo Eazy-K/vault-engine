@@ -1887,25 +1887,6 @@ def read_usage(paths: Paths, include_probe: bool = False) -> list[dict]:
 
 # --- commands ----------------------------------------------------------------
 
-def truncate_body(body: str, room: int) -> str:
-    """Cut `body` to fit `room` chars at a `## ` section boundary and name the cut
-    sections; without a fitting boundary, at a line. The marker counts in `room`."""
-    def marker(cut: list[str]) -> str:
-        return f"\n<!-- truncated; cut sections: {', '.join(cut)} -->" if cut else "\n<!-- truncated -->"
-
-    pieces = re.split(r"(?m)^(?=## )", body)
-    if pieces[0] == "":
-        pieces = pieces[1:]
-    for keep in range(len(pieces) - 1, 0, -1):
-        cut = [piece.split("\n", 1)[0][3:].strip() for piece in pieces[keep:]]
-        text = "".join(pieces[:keep]).rstrip() + marker(cut)
-        if len(text) <= room:
-            return text
-    # Not even the first section fits: cut at a line, leaving space for the marker.
-    head = body[:max(room - 150, 0)].rsplit("\n", 1)[0]
-    return head + marker(re.findall(r"(?m)^## (.+?)\s*$", body[len(head):]))
-
-
 def apply_output_cap(blocks, pre, mid, load_line, load_shown, post, cap=None):
     """Drop whole note blocks until the total output fits `cap` UTF-8 bytes.
 
@@ -1993,11 +1974,10 @@ def cmd_query(args, content: bool) -> None:
         return
     # Core notes and the project's status/overview always go in and do not count
     # against the budget, so all of it is left for task-relevant notes. Those follow
-    # in activation order and stop at the first note that does not fit, so a less
-    # relevant small note never displaces a more relevant large one. If not even
-    # the top note fits, it is truncated.
+    # in activation order. A note that does not fit is skipped (listed as omitted)
+    # and later notes that do fit still load; no note is cut to fill the budget.
     budget = args.budget * CHARS_PER_TOKEN
-    used, omitted, loaded, truncated, core_loaded = 0, [], [], [], []
+    used, omitted, loaded, core_loaded = 0, [], [], []
     blocks = []  # printed note blocks: {"id", "text", "kind": core|entry|task, "activation"}
     # Compact per-note data for the usage log: {id: [rank, activation, via, learned_share]}
     scores = {r["id"]: [rank, round(r["activation"], 3), r["via"],
@@ -2005,21 +1985,14 @@ def cmd_query(args, content: bool) -> None:
               for rank, r in enumerate(results, 1)}
     for r in results:
         note = graph.notes[r["id"]]
-        if omitted:
-            omitted.append(note.id)
-            continue
         origin = "core" if r["core"] else (f"via {r['via']}" if r["via"] else "seed")
         header = f"<!-- note: {note.id} | activation: {r['activation']:.3f} | {origin} -->\n"
         body = note.body.rstrip()
         required = r["core"] or (r["via"] is None and is_project_entry(note.id))
         if not required:
             if used + len(header) + len(body) > budget:
-                room = budget - used - len(header)
-                if used or room < 200:
-                    omitted.append(note.id)
-                    continue
-                body = truncate_body(body, room)
-                truncated.append(note.id)
+                omitted.append(note.id)
+                continue
             used += len(header) + len(body)
         if r["core"]:
             core_loaded.append(note.id)
@@ -2088,7 +2061,7 @@ def cmd_query(args, content: bool) -> None:
               f"if the work needed a redo): python \"{Path(__file__).resolve()}\" reinforce "
               f"--task {task} -->")
     kept, cap_removed, cap_line, warn_line = apply_output_cap(
-        blocks, pre, mid, load_line, bool(omitted or truncated), post)
+        blocks, pre, mid, load_line, bool(omitted), post)
     removed_ids = [b["id"] for b in cap_removed]
     if removed_ids:
         omitted.extend(removed_ids)
@@ -2101,7 +2074,7 @@ def cmd_query(args, content: bool) -> None:
         print(line)
     if cap_line:
         print(cap_line)
-    if omitted or truncated:
+    if omitted:
         print(load_line)
     for line in post:
         print(line)

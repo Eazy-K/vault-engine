@@ -370,10 +370,22 @@ class TestProjectSeedingAndHint(unittest.TestCase):
         output = self._run_context()
         self.assertIn("note: projects/example-project/example-project-status", output)
         self.assertIn("note: projects/example-project/example-project-overview", output)
-        # The whole budget is left for it, so it is truncated rather than omitted.
-        self.assertLess(output.index("example-project-status |"),
-                        output.index("example-project-aaa-research |"))
-        self.assertIn("<!-- truncated -->", output)
+        # It does not fit the budget, so it is omitted whole, never truncated.
+        self.assertNotIn("note: projects/example-project/example-project-aaa-research |", output)
+        self.assertIn("omitted over budget: projects/example-project/example-project-aaa-research",
+                      output)
+        self.assertNotIn("truncated", output)
+
+    def test_entry_notes_load_after_an_omitted_note(self):
+        folder = self.data / "projects" / "example-project"
+        write(folder / "example-project-aaa-research.md", note("Research", "filler " * 6000))
+        write(folder / "example-project-overview.md", note("Overview", "what it is"))
+        write(folder / "example-project-status.md", note("Status", "where we are"))
+        output = self._run_context(text="filler research")
+        self.assertIn("omitted over budget", output)
+        self.assertNotIn("note: projects/example-project/example-project-aaa-research |", output)
+        self.assertIn("note: projects/example-project/example-project-status |", output)
+        self.assertIn("note: projects/example-project/example-project-overview |", output)
 
     def test_large_status_and_overview_leave_the_budget_to_task_notes(self):
         folder = self.data / "projects" / "example-project"
