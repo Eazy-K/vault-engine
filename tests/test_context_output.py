@@ -1,4 +1,4 @@
-"""`context`: retrieval-mode header and log, section-aware truncation, load hints."""
+"""`context`: retrieval-mode header and log, budget skipping, load hints."""
 from __future__ import annotations
 
 import importlib.util
@@ -161,36 +161,32 @@ class TestRetrievalHeader(_Ctx):
         self.assertNotIn("orchestrator prompts", self.stats())
 
 
-class TestTruncation(unittest.TestCase):
-    def test_cuts_at_section_boundary_and_lists_cut_sections(self):
-        body = "intro\n\n" + section("One") + section("Two") + section("Three")
-        out = graph.truncate_body(body, 700)
-        self.assertIn("## One", out)
-        self.assertNotIn("## Three", out)
-        self.assertRegex(out, r"<!-- truncated; cut sections: (Two, )?Three -->$")
-        self.assertLessEqual(len(out), 700)
-
-    def test_falls_back_to_line_cut_when_first_section_does_not_fit(self):
-        body = "".join(f"line {i}\n" for i in range(200)) + "## Later\ntext\n"
-        out = graph.truncate_body(body, 400)
-        self.assertLessEqual(len(out), 400)
-        self.assertTrue(out.endswith("<!-- truncated; cut sections: Later -->"))
-
-    def test_plain_marker_without_sections(self):
-        out = graph.truncate_body("word\n" * 500, 400)
-        self.assertTrue(out.endswith("<!-- truncated -->"))
-        self.assertLessEqual(len(out), 400)
-
-
 class TestContextBudget(_Ctx):
-    def test_truncated_and_omitted_notes_get_hint(self):
-        self.note("big", "intro\n\n" + section("Rules") + section("History") + section("Extra"))
-        self.note("other", section("Big", 600))
-        out = self.run_context(seed=["big", "other"], budget=280)
-        self.assertIn("## Rules", out)
-        self.assertRegex(out, r"<!-- truncated; cut sections: .*Extra -->")
-        self.assertIn("omitted over budget: other", out)
+    def test_omitted_notes_get_hint(self):
+        self.note("big", section("Big", 600))
+        self.note("other", section("Other", 100))
+        out = self.run_context(seed=["big", "other"], budget=100)
+        self.assertIn("omitted over budget: big", out)
+        self.assertNotIn("truncated", out)
         self.assertIn(f'python "{GRAPH_PATH}" show --body <id>', out)
+
+    def test_small_notes_after_an_oversized_note_still_load(self):
+        self.note("big", section("Big", 3000))
+        self.note("small-a", "alpha body")
+        self.note("small-b", "beta body")
+        out = self.run_context(seed=["big", "small-a", "small-b"], budget=200)
+        self.assertIn("omitted over budget: big", out)
+        self.assertNotIn("note: big |", out)
+        self.assertIn("note: small-a |", out)
+        self.assertIn("note: small-b |", out)
+
+    def test_oversized_first_note_is_skipped_not_truncated(self):
+        self.note("big", "intro\n\n" + section("Rules") + section("History", 3000))
+        out = self.run_context(seed=["big"], budget=200)
+        self.assertNotIn("note: big |", out)
+        self.assertNotIn("## Rules", out)
+        self.assertNotIn("truncated", out)
+        self.assertIn("omitted over budget: big", out)
 
     def test_no_hint_when_everything_fits(self):
         self.note("a", "short")

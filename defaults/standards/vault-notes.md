@@ -60,7 +60,7 @@ weights:
 ## Tool
 `python "$VAULT_ENGINE/tools/graph.py" <command>`, from any folder (`context` recognizes the project from the folder it runs in)
 - `context`, `query`: load and list context (`--seed`, `--threshold`, `--budget`, `--no-semantic`, `--no-log`)
-- `show`: shows a note's edges (`--body` prints its full text; `context` names this command for notes it truncated or left out)
+- `show`: shows a note's edges (`--body` prints its full text; `context` names this command for notes it left out)
 - `reinforce --task <id> [--outcome ok|partial|fail] [--rework]`, `decay`: learning. `reinforce` also runs `decay` by itself when more than 7 days have passed since this computer's last decay (the timestamp is kept per computer, not committed), so running `decay` by hand is rarely needed
 - `stats`: shows what fraction of `context` calls were closed with `reinforce`, and which notes get fetched but never used, and (when the delegation hook has logged them) how often the orchestrator did multi-call work inline
 - `lint`: consistency check (warns about notes with sentences over 30 words; reports an error for status/overview notes over 5,000 characters)

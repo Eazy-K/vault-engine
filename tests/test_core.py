@@ -370,10 +370,25 @@ class TestProjectSeedingAndHint(unittest.TestCase):
         output = self._run_context()
         self.assertIn("note: projects/example-project/example-project-status", output)
         self.assertIn("note: projects/example-project/example-project-overview", output)
-        # The whole budget is left for it, so it is truncated rather than omitted.
-        self.assertLess(output.index("example-project-status |"),
-                        output.index("example-project-aaa-research |"))
-        self.assertIn("<!-- truncated -->", output)
+        # It does not fit the budget, so it is omitted whole, never truncated.
+        self.assertNotIn("note: projects/example-project/example-project-aaa-research |", output)
+        self.assertIn("omitted over budget: projects/example-project/example-project-aaa-research",
+                      output)
+        self.assertNotIn("truncated", output)
+
+    def test_required_note_loads_after_an_omitted_note(self):
+        # Both notes are seeded at the same activation and sort before the entry
+        # notes. The first fills the budget, the second no longer fits and is
+        # omitted; the entry notes that follow must still load.
+        write(self.data / "notes" / "a-first.md", note("First", "alpha " * 100))
+        write(self.data / "notes" / "b-second.md", note("Second", "beta " * 100))
+        folder = self.data / "projects" / "example-project"
+        write(folder / "example-project-overview.md", note("Overview", "what it is"))
+        write(folder / "example-project-status.md", note("Status", "where we are"))
+        output = self._run_context(seed=["notes/a-first", "notes/b-second"], budget=100)
+        self.assertRegex(output, r"omitted over budget: [^>]*notes/")
+        self.assertIn("where we are", output)
+        self.assertIn("what it is", output)
 
     def test_large_status_and_overview_leave_the_budget_to_task_notes(self):
         folder = self.data / "projects" / "example-project"
