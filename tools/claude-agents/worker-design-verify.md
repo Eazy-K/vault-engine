@@ -28,6 +28,7 @@ Checklist (answer each item yes/no with evidence):
 Output format:
 - First line exactly `PASS` or `FAIL`.
 - Then one bullet per checklist item: `- ok: ...` or `- fail: ...`. Every `fail` item names the PNG and the defect visible in it.
+- Then a required section starting with the line `Not proven:` with at most 3 bullets. Each names one concrete visual risk that the screenshots and the acceptance command do not show (for example a state, width, theme, locale or interaction that has no PNG), and where to look. If you find none, write `Not proven: none` plus a one-line reason. This section does not by itself change PASS/FAIL; the human reviewing the PR reads it to know what to check.
 - Then at most 5 lines of remarks (for FAIL: the concrete fix list for a new writing worker).
 
 Rules:

@@ -291,5 +291,23 @@ class TestCodexSectionEnglish(unittest.TestCase):
             self.assertIn(word, text)
 
 
+class TestVerifierNotProven(unittest.TestCase):
+    def test_both_verifiers_require_not_proven_section(self):
+        agents = Path(__file__).resolve().parent.parent / "tools" / "claude-agents"
+        for name in ("worker-verify.md", "worker-design-verify.md"):
+            text = (agents / name).read_text(encoding="utf-8")
+            self.assertIn("`Not proven:`", text, name)
+            self.assertIn("at most 3 bullets", text, name)
+            self.assertIn("does not by itself change PASS/FAIL", text, name)
+
+    def test_standard_and_template_put_acceptance_output_first(self):
+        std = (DEFAULTS / "standards" / "orchestration.md").read_text(encoding="utf-8")
+        self.assertIn("acceptance output first, then the verifier report", std)
+        self.assertIn("`Not proven:`", std)
+        tpl = (Path(__file__).resolve().parent.parent / "templates" / "inbox" / "_template.md"
+               ).read_text(encoding="utf-8")
+        self.assertIn("acceptance output first, then the verifier report", tpl)
+
+
 if __name__ == "__main__":
     unittest.main()
