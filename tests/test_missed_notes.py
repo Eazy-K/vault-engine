@@ -65,6 +65,28 @@ class MissedNotesTest(unittest.TestCase):
         self.assertIsNone(res["signal_opened_not_shown"])
         self.assertEqual(res["union"]["missed"], 4)
 
+    def test_events_without_core_field_are_excluded(self):
+        old = ctx("oooooo", "s1", ["a/shown"])
+        del old["core"]
+        events = [old, reinforce("oooooo", ["a/core", "a/shown"])]
+        res = missed_notes.compute(events)
+        s2 = res["signal_reinforced_not_shown"]
+        self.assertEqual((s2["used"], s2["missed"]), (0, 0))
+        self.assertEqual(res["excluded_no_core"],
+                         {"context_events": 1, "reinforced_notes": 2, "opened_notes": 0})
+        self.assertEqual(res["notes"], [])
+        self.assertIn("1 context events without core field skipped, 2 reinforced / 0 opened",
+                      missed_notes.format_missed(res))
+
+    def test_opened_note_after_event_without_core_is_excluded(self):
+        old = ctx("oooooo", "s1", [])
+        del old["core"]
+        seq = [{"session": "s1", "kind": "main",
+                "sequence": [("context", "oooooo"), ("open", "a/core")]}]
+        res = missed_notes.compute([old], seq)
+        self.assertEqual(res["signal_opened_not_shown"]["used"], 0)
+        self.assertEqual(res["excluded_no_core"]["opened_notes"], 1)
+
     def test_scored_unshown_category(self):
         e = ctx("aaaaaa", "s", ["n/a"], scores=["n/a", "n/b"])
         self.assertEqual(missed_notes.classify(e, "n/b"), "scored-unshown")

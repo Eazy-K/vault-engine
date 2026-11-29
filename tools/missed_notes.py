@@ -21,6 +21,10 @@ two apart. Categories per missed note, from that context event:
   scored-unshown in scores, not shown, not omitted (should not happen; kept as a check)
   unknown        event has no scores (older events) and the note is not omitted
 
+Context events without a ``core`` field (written before that field existed) are
+excluded entirely: core notes were printed but not logged then, so shown is unknowable.
+Their reinforced/opened notes count neither as used nor as missed; the counts are reported.
+
 Only counts and note ids leave this module; queries and transcript text never do.
 """
 from __future__ import annotations
@@ -85,6 +89,8 @@ def compute(events: list[dict], sequences: list[dict] | None = None,
     used: dict[tuple[str, str], dict | None] = {}   # signal 2 denominator
     missed2: dict[tuple[str, str], dict] = {}
     unjoined_reinforce = 0
+    excl_reinforced: set[tuple[str, str]] = set()
+    excl_opened: set[tuple[str, str]] = set()
     for e in events:
         if not isinstance(e, dict) or e.get("event") != "reinforce":
             continue
@@ -95,6 +101,9 @@ def compute(events: list[dict], sequences: list[dict] | None = None,
             continue
         for nid in notes:
             key = (ctx["task"], nid)
+            if "core" not in ctx:
+                excl_reinforced.add(key)
+                continue
             used[key] = ctx
             if nid not in shown_ids(ctx):
                 missed2[key] = ctx
@@ -129,6 +138,9 @@ def compute(events: list[dict], sequences: list[dict] | None = None,
                 continue
             joined += 1
             key = (current["task"], value)
+            if "core" not in current:
+                excl_opened.add(key)
+                continue
             opened[key] = current
             if value not in shown_ids(current):
                 missed1[key] = current
@@ -162,7 +174,12 @@ def compute(events: list[dict], sequences: list[dict] | None = None,
         ({"note": nid, "missed": sum(c.values()),
           **{cat: c.get(cat, 0) for cat in CATEGORIES}} for nid, c in per_note.items()),
         key=lambda r: (-r["missed"], r["note"]))
+    no_core_events = sum(1 for e in events if isinstance(e, dict)
+                         and e.get("event") == "context" and "core" not in e)
     return {
+        "excluded_no_core": {"context_events": no_core_events,
+                             "reinforced_notes": len(excl_reinforced),
+                             "opened_notes": len(excl_opened)},
         "signal_opened_not_shown": {**block(opened, missed1),
                                     "joined_sessions": joined_sessions,
                                     "unjoinable_sessions": unjoinable_sessions,
@@ -197,6 +214,9 @@ def format_missed(result: dict, top: int = 10) -> str:
                f"[{s2['unjoinable_reinforce_events']} reinforce events without a context "
                "event for their task]")
     out.append(f"  union (miss rate):    {u['missed']}/{u['used']} ({_pct(u['rate'])})")
+    x = result["excluded_no_core"]
+    out.append(f"  {x['context_events']} context events without core field skipped, "
+               f"{x['reinforced_notes']} reinforced / {x['opened_notes']} opened notes excluded")
     c = result["categories"]
     out.append("  by cause: " + ", ".join(f"{k} {c[k]}" for k in CATEGORIES))
     out.append("  (omitted = retrieved but cut by budget/cap; not-retrieved = absent from the "
