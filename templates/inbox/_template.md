@@ -43,7 +43,7 @@ Optional: only for UI/visual design tasks; delete it otherwise. One command line
 Spec approval at the start and PR review at the end. List anything else that needs the human here (default: nothing).
 
 ## Delivery
-Branch + PR with the acceptance output, verifier report and a decisions line; or note path for non-code work.
+Branch + PR body in this order: the acceptance output first, then the verifier report (including its "Not proven" section), then a decisions line; or note path for non-code work.
 
 ## Open questions
 Design decisions the human must take. Anything not listed here is the agent's call and goes into the report's decisions line.

@@ -27,6 +27,7 @@ Checklist (answer each item yes/no with evidence):
 Output format:
 - First line exactly `PASS` or `FAIL`.
 - Then one bullet per checklist item: `- ok: ...` or `- fail: ...`.
+- Then a required section starting with the line `Not proven:` with at most 3 bullets. Each names one concrete risk that the acceptance command and the tests would not catch (for example the test shares the implementation's assumption, an uncovered path, a changed default, an ordering or transaction boundary), and where to look. If you find none, write `Not proven: none` plus a one-line reason. This section does not by itself change PASS/FAIL; the human reviewing the PR reads it to know what to check.
 - Then at most 5 lines of remarks (for FAIL: the concrete fix list for a new writing worker).
 
 Rules:
