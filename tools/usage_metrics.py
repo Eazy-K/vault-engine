@@ -26,6 +26,7 @@ LAB_LABEL = " or ".join(LAB_MARKERS)
 _CONTEXT_RE = re.compile(r"""graph\.py["']?\s+(?:--\S+\s+)*context\b""")
 _SHOW_RE = re.compile(r"""graph\.py["']?\s+show\s+--body\s+([^|;&<>\n]+)""")
 _ID_RE = re.compile(r"^\w[\w./-]*$")
+_TASK_RE = re.compile(r"reinforce\s+--task\s+([0-9a-f]{6})")
 
 
 def _norm(path: str) -> str:
@@ -58,7 +59,11 @@ def show_ids(command: str) -> list[str]:
 
 
 def scan_transcript(path: Path, vault_root: Path) -> dict:
-    """Returns {turns, context_calls, opened: set[str]} for one transcript.
+    """Returns {turns, context_calls, opened: set[str], sequence} for one transcript.
+
+    ``sequence`` is the ordered list of ("context", task_id | None) and ("open", id)
+    steps after the first context call, used by missed_notes; the task id is read
+    from the reinforce hint in the context output when present.
 
     ``opened`` only holds notes opened after the first context call. Tool calls
     are deduped by tool_use id (one message can span several JSONL lines).
@@ -67,6 +72,8 @@ def scan_transcript(path: Path, vault_root: Path) -> dict:
     seen: set[str] = set()
     context_calls = 0
     opened: set[str] = set()
+    sequence: list[list] = []
+    pending: dict[str, int] = {}  # context tool_use id -> index in sequence
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
@@ -75,6 +82,14 @@ def scan_transcript(path: Path, vault_root: Path) -> dict:
         try:
             rec = json.loads(line)
         except ValueError:
+            continue
+        if isinstance(rec, dict) and rec.get("type") == "user":
+            blocks = (rec.get("message") or {}).get("content")
+            for blk in blocks if isinstance(blocks, list) else []:
+                if isinstance(blk, dict) and blk.get("type") == "tool_result"                         and blk.get("tool_use_id") in pending:
+                    found = _TASK_RE.search(json.dumps(blk.get("content")))
+                    if found:
+                        sequence[pending.pop(blk["tool_use_id"])][1] = found.group(1)
             continue
         if not isinstance(rec, dict) or rec.get("type") != "assistant":
             continue
@@ -98,16 +113,23 @@ def scan_transcript(path: Path, vault_root: Path) -> dict:
                 cmd = str(inp.get("command") or "")
                 if _CONTEXT_RE.search(cmd):
                     context_calls += 1
+                    if tid:
+                        pending[tid] = len(sequence)
+                    sequence.append(["context", None])
                 elif context_calls:
-                    opened.update(show_ids(cmd))
+                    for nid in show_ids(cmd):
+                        opened.add(nid)
+                        sequence.append(["open", nid])
             elif name == "Read" and context_calls:
                 nid = note_id_from_path(str(inp.get("file_path") or ""), vault_root)
                 if nid:
                     opened.add(nid)
-    return {"turns": len(turns), "context_calls": context_calls, "opened": opened}
+                    sequence.append(["open", nid])
+    return {"turns": len(turns), "context_calls": context_calls, "opened": opened,
+            "sequence": sequence}
 
 
-def collect(projects_dir: Path, vault_root: Path) -> dict:
+def collect(projects_dir: Path, vault_root: Path, with_sequences: bool = False) -> dict:
     """Aggregates (a) and (b) over all transcripts under projects_dir.
 
     opened counts distinct transcripts (main sessions and subagent runs) that
@@ -118,9 +140,13 @@ def collect(projects_dir: Path, vault_root: Path) -> dict:
     opened: Counter = Counter()
     slugs: dict[str, dict] = {}
     skipped = 0
-    for kind, slug, _sid, path, _agent in discover_transcripts(projects_dir):
+    sequences: list[dict] = []
+    for kind, slug, sid, path, _agent in discover_transcripts(projects_dir):
         res = scan_transcript(path, vault_root)
         opened.update(res["opened"])
+        if with_sequences and res["sequence"]:
+            sequences.append({"kind": kind, "slug": slug, "session": sid,
+                              "sequence": res["sequence"]})
         if kind != "main":
             continue
         if res["turns"] < MIN_TURNS:
@@ -135,7 +161,7 @@ def collect(projects_dir: Path, vault_root: Path) -> dict:
     real = [r for r in rows if not r["lab"]]
     sessions = sum(r["sessions"] for r in real)
     with_ctx = sum(r["with_context"] for r in real)
-    return {
+    result = {
         "opened": dict(opened),
         "min_turns": MIN_TURNS,
         "skipped_trivial": skipped,
@@ -143,6 +169,9 @@ def collect(projects_dir: Path, vault_root: Path) -> dict:
         "total": {"sessions": sessions, "with_context": with_ctx,
                   "ratio": (with_ctx / sessions) if sessions else None},
     }
+    if with_sequences:
+        result["sequences"] = sequences  # internal input for missed_notes; not for output
+    return result
 
 
 def format_sessions(result: dict) -> str:

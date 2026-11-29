@@ -2465,7 +2465,15 @@ def cmd_stats(args) -> None:
         import usage_metrics
         projects_dir = (Path(args.projects_dir).expanduser() if getattr(args, "projects_dir", None)
                         else claude_config_dir() / "projects")
-        transcripts = usage_metrics.collect(projects_dir, default_paths().data)
+        transcripts = usage_metrics.collect(projects_dir, default_paths().data,
+                                            with_sequences=True)
+    import missed_notes
+    sequences = transcripts.pop("sequences") if transcripts else None
+    try:  # opened files that are not notes (inbox scratch, configs) are not misses
+        known_ids = set(Graph().notes)
+    except Exception:
+        known_ids = None
+    missed = missed_notes.compute(events, sequences, known_ids)
     if getattr(args, "json", False):
         used_json = Counter(n for e in reinforces for n in e.get("notes", []))
         retrieved_json = Counter(n for c in contexts for n in c.get("notes", []))
@@ -2474,7 +2482,8 @@ def cmd_stats(args) -> None:
                           "subagent_budgets": subagent_budget_stats(events),
                           "queue_runs": queue_run_stats(events),
                           "channels": channel_stats(events),
-                          "transcripts": transcripts}, indent=2))
+                          "transcripts": transcripts,
+                          "missed_notes": missed}, indent=2))
         return
     print(f"context calls:       {len(contexts)}")
     print(f"closed by reinforce: {done} ({rate})")
@@ -2554,6 +2563,7 @@ def cmd_stats(args) -> None:
                   "show --body or Read after a context call")
     if transcripts:
         print(usage_metrics.format_sessions(transcripts))
+    print(missed_notes.format_missed(missed))
 
 
 def apply_decay(graph: "Graph", rate: float) -> tuple[int, int]:
