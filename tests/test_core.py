@@ -354,6 +354,7 @@ class TestProjectSeedingAndHint(unittest.TestCase):
         self.assertIn("project example-project has no notes", output)
         self.assertIn("projects --ask", output)
         self.assertIn("projects --skip example-project", output)
+        self.assertIn("machine --map <folder>=example-project", output)
 
     def test_project_note_is_seeded_and_no_hint(self):
         write(self.data / "projects" / "example-project" / "example-project-overview.md",
