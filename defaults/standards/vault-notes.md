@@ -41,6 +41,7 @@ weights:
 ## Project status note
 - `projects/<project>/<project>-status.md` is a compiled summary, not a journal. `context` loads it outside the budget on every call.
 - The body of a status or overview note stays under 5,000 characters; `lint` reports an error above that.
+- A note under `projects/<project>/` with `entry: true` in its frontmatter counts as an entry note too: it loads outside the budget when that project is active, with the same 5,000 character limit. Keep one project's entry notes under about 10 KB together; `lint` warns above that.
 - Sections: purpose and decisions (short), "Where we are" (at most 5 dated items, newest first), "Open work", "Next step".
 - When a sixth item arrives, move the oldest ones with the `rotate <project>` command (see Tool), never by hand. History is the raw record: append-only, loaded only when a search matches.
 - Delegate the status and lessons update to a worker-low subagent. The orchestrator does not edit these notes inline.

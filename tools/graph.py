@@ -228,6 +228,8 @@ CHARS_PER_TOKEN = 3  # conservative estimate for Turkish text
 MIN_LEARNED = 0.005
 MAX_CORE_LINES = 15  # non-empty body lines
 MAX_ENTRY_CHARS = 5000  # project status/overview notes load outside the budget on every context call
+MAX_ENTRY_TOTAL_BYTES = 10_000  # one project's entry notes together (UTF-8 bytes of the bodies)
+OMITTED_LISTED = 8  # ids named in the "omitted over budget" line; the rest is a count
 MAX_STATUS_ITEMS = 5  # dated items under the status note's recent section; `rotate` moves the rest
 MAX_SENTENCE_WORDS = 30  # `lint` warns above this (one warning per note; task notes skipped)
 TASK_STATUSES = ("open", "ready", "in-progress", "review", "blocked", "done")
@@ -1217,7 +1219,7 @@ def seed(graph: Graph, text: str, explicit: list[str], semantic: bool = True,
     # Every project note is seeded, but the budget may not fit them all: status and
     # overview come first, the rest in order of relevance to the task.
     for nid in project_notes:
-        if is_project_entry(nid):
+        if is_project_entry(nid, graph.notes[nid].meta if nid in graph.notes else None):
             project_score = 1.0
         else:
             project_score = PROJECT_SEED + (0.99 - PROJECT_SEED) * combined.get(nid, 0.0)
@@ -1279,12 +1281,23 @@ def learned_share(graph: Graph, nid: str, via: str | None) -> float:
     return round(learned / total, 2) if total > 0 else 0.0
 
 
-def is_project_entry(nid: str) -> bool:
-    """projects/<name>/<name>-status and -overview: the notes every project task
-    starts from, so `context` loads them like core notes, outside the budget."""
+def project_entry(nid: str, meta: dict | None = None) -> str | None:
+    """The project a note is an entry note of, or None. The one place that decides it:
+    projects/<name>/<name>-status and -overview, and any note under projects/<name>/
+    whose frontmatter says `entry: true`. `context` loads the entry notes of the
+    active projects like core notes, outside the budget."""
     parts = nid.split("/")
-    return (len(parts) == 3 and parts[0] == "projects"
-            and parts[2] in (f"{parts[1]}-status", f"{parts[1]}-overview"))
+    if len(parts) < 3 or parts[0] != "projects":
+        return None
+    if len(parts) == 3 and parts[2] in (f"{parts[1]}-status", f"{parts[1]}-overview"):
+        return parts[1]
+    if isinstance(meta, dict) and meta.get("entry") is True:
+        return parts[1]
+    return None
+
+
+def is_project_entry(nid: str, meta: dict | None = None) -> bool:
+    return project_entry(nid, meta) is not None
 
 
 def status_note_config(paths: Paths) -> dict:
@@ -1497,21 +1510,129 @@ def has_project_notes(paths: Paths, name: str) -> bool:
     return notes_root.is_dir() and any(notes_root.rglob("*.md"))
 
 
-def detect_project(cwd: Path, paths: Paths) -> str | None:
-    """The project name for `cwd`, or None outside any project root.
+def longest_prefix_match(cwd: str, folders, normcase, sep: str) -> str | None:
+    """The entry of `folders` that is `cwd` or an ancestor of it, longest one wins.
+    Pure on strings: `normcase`/`sep` come from the caller (os.path.normcase and
+    os.sep), so case-insensitive (ntpath) and case-sensitive (posixpath) matching
+    can both be tested on any OS."""
+    target = normcase(cwd).rstrip(sep) or sep
+    best, best_len = None, -1
+    for folder in folders:
+        norm = normcase(folder).rstrip(sep) or sep
+        if target == norm or target.startswith(norm.rstrip(sep) + sep):
+            if len(norm) > best_len:
+                best, best_len = folder, len(norm)
+    return best
 
-    A path inside the engine or the data folder is not a project, even if it
-    also happens to sit under a configured root, unless projects/<folder>/
-    notes exist: then the user develops that folder and it counts as one.
-    """
+
+def _valid_project_name(value) -> bool:
+    return (isinstance(value, str) and bool(value.strip()) and value == value.strip()
+            and not any(c in value for c in "/\\") and value not in (".", ".."))
+
+
+def parse_map_value(value) -> tuple[str, list[str]] | None:
+    """(project, also) from a project_map value, or None if malformed. At most one
+    `also` is kept (the first valid one, never the project itself)."""
+    if isinstance(value, str):
+        return (value, []) if _valid_project_name(value) else None
+    if isinstance(value, dict) and _valid_project_name(value.get("project")):
+        also = [a for a in _as_list(value.get("also"))
+                if _valid_project_name(a) and a != value["project"]]
+        return value["project"], also[:1]
+    return None
+
+
+def project_map(paths: Paths) -> dict[str, tuple[str, list[str]]]:
+    """Mapped folders on this computer: {absolute folder: (project, also)}. Sources:
+    vault.config.json (keys relative to a project root) and <data>/.graph/machine.json
+    (relative or absolute keys); machine.json wins when both name the same folder.
+    Malformed entries are ignored."""
+    roots = project_roots(paths)
+    merged: dict[str, tuple[str, str, list[str]]] = {}  # normcase -> (folder, project, also)
+    for source in (paths.config_file, paths.data / ".graph" / "machine.json"):
+        raw = load_state_json(source).get("project_map")
+        if not isinstance(raw, dict):
+            continue
+        for key, value in raw.items():
+            parsed = parse_map_value(value)
+            if parsed is None or not isinstance(key, str) or not key.strip():
+                continue
+            if os.path.isabs(key):
+                candidates = [Path(key)]
+            else:
+                candidates = [root / key for root in roots]
+            for folder in candidates:
+                try:
+                    resolved = str(folder.resolve())
+                except (OSError, RuntimeError, ValueError):
+                    continue
+                merged[os.path.normcase(resolved)] = (resolved, *parsed)
+    return {folder: (project, also) for folder, project, also in merged.values()}
+
+
+def worktree_main_repo(cwd: Path) -> Path | None:
+    """The main repo folder when `cwd` is inside a linked git worktree: walk up to the
+    first `.git` that is a file and read its `gitdir:` line (<main>/.git/worktrees/<name>).
+    Reads files only, no git subprocess."""
+    for folder in (cwd, *cwd.parents):
+        dotgit = folder / ".git"
+        try:
+            if dotgit.is_dir():
+                return None
+            if not dotgit.is_file():
+                continue
+            lines = dotgit.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return None
+        match = re.match(r"\s*gitdir:\s*(.+?)\s*$", lines[0] if lines else "")
+        if not match:
+            return None
+        gitdir = Path(match.group(1))
+        if not gitdir.is_absolute():
+            gitdir = folder / gitdir
+        try:
+            gitdir = gitdir.resolve()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+            return gitdir.parent.parent.parent
+        return None
+    return None
+
+
+def resolve_project(cwd: Path, paths: Paths, _worktree: bool = True
+                    ) -> tuple[str | None, list[str], str]:
+    """(project, also, source) for `cwd`; source is "map", "root" or "none".
+
+    Order: a path inside the engine or the data folder is not a project, even if it
+    also happens to sit under a configured root, unless projects/<folder>/ notes
+    exist (then the user develops that folder and it counts as one); then
+    project_map (longest matching folder); then the first folder under a project
+    root; then, for a linked git worktree, the same detection for its main repo."""
     cwd = cwd.resolve()
     for excluded in (paths.engine.resolve(), paths.data.resolve()):
         if cwd == excluded or excluded in cwd.parents:
-            return excluded.name if has_project_notes(paths, excluded.name) else None
+            if has_project_notes(paths, excluded.name):
+                return excluded.name, [], "root"
+            return None, [], "none"
+    mapped = project_map(paths)
+    hit = longest_prefix_match(str(cwd), mapped, os.path.normcase, os.sep)
+    if hit is not None:
+        project, also = mapped[hit]
+        return project, list(also), "map"
     for root in project_roots(paths):
         if root in cwd.parents:
-            return cwd.relative_to(root).parts[0]
-    return None
+            return cwd.relative_to(root).parts[0], [], "root"
+    if _worktree:
+        main = worktree_main_repo(cwd)
+        if main is not None and main != cwd:
+            return resolve_project(main, paths, _worktree=False)
+    return None, [], "none"
+
+
+def detect_project(cwd: Path, paths: Paths) -> str | None:
+    """The project name for `cwd`, or None outside any project (see resolve_project)."""
+    return resolve_project(cwd, paths)[0]
 
 
 # --- personal data guard -----------------------------------------------------
@@ -1934,12 +2055,25 @@ def apply_output_cap(blocks, pre, mid, load_line, load_shown, post, cap=None):
 def cmd_query(args, content: bool) -> None:
     paths = default_paths()
     graph = Graph(paths)
-    project = args.project or (None if args.no_project else detect_project(Path.cwd(), paths))
+    also: list[str] = []
+    if args.project:  # an explicit project: the map is not consulted
+        project, project_source = args.project, "flag"
+    elif args.no_project:
+        project, project_source = None, "none"
+    else:
+        project, also, project_source = resolve_project(Path.cwd(), paths)
+    if project and getattr(args, "also", None):
+        also = [args.also]
+    also = [a for a in also if a != project]
     project_seeds = (sorted(nid for nid in graph.notes if nid.startswith(f"projects/{project}/"))
                      if project else [])
+    # The other project contributes its entry notes only, never the rest of its notes.
+    also_seeds = sorted(nid for nid, n in graph.notes.items()
+                        if project_entry(nid, n.meta) in also and nid not in project_seeds)
+    active = ({project} | set(also)) if project else set()
     results = retrieve(graph, args.text, args.seed, args.threshold, args.depth,
                        include_core=content or args.core, semantic=not args.no_semantic,
-                       project_notes=project_seeds)
+                       project_notes=project_seeds + also_seeds)
     if args.json:
         print(json.dumps(results, indent=2, ensure_ascii=False))
         return
@@ -1952,7 +2086,9 @@ def cmd_query(args, content: bool) -> None:
             if not project_seeds and not skipped:
                 pre.append(f"<!-- project {project} has no notes: run python "
                       f"\"{Path(__file__).resolve()}\" projects --ask and ask the user "
-                      f"whether to add it (`projects --skip {project}` stops this reminder) -->")
+                      f"whether to add it (`projects --skip {project}` stops this reminder); "
+                      f"if this folder belongs to another project, map it with "
+                      f"`machine --map <folder>={project}` -->")
         elif discovery is not None:
             # Cache-only: `context` must never scan or shell out to git on every prompt.
             skip = set(discovery.skip_list(paths))
@@ -1988,7 +2124,8 @@ def cmd_query(args, content: bool) -> None:
         origin = "core" if r["core"] else (f"via {r['via']}" if r["via"] else "seed")
         header = f"<!-- note: {note.id} | activation: {r['activation']:.3f} | {origin} -->\n"
         body = note.body.rstrip()
-        required = r["core"] or (r["via"] is None and is_project_entry(note.id))
+        required = r["core"] or (r["via"] is None
+                                 and project_entry(note.id, note.meta) in active)
         if not required:
             if used + len(header) + len(body) > budget:
                 omitted.append(note.id)
@@ -2000,7 +2137,11 @@ def cmd_query(args, content: bool) -> None:
             loaded.append(note.id)
         blocks.append({"id": note.id, "text": header + body + "\n", "activation": r["activation"],
                        "kind": "core" if r["core"] else ("entry" if required else "task")})
-    mid = [f"<!-- omitted over budget: {', '.join(omitted)} -->"] if omitted else []
+    mid = []
+    if omitted:
+        more = len(omitted) - OMITTED_LISTED
+        mid.append(f"<!-- omitted over budget: {', '.join(omitted[:OMITTED_LISTED])}"
+                   f"{f' (+{more} more)' if more > 0 else ''} -->")
     load_line = f"<!-- load a note: python \"{Path(__file__).resolve()}\" show --body <id> -->"
     post: list[str] = []
     task = ""
@@ -2086,7 +2227,8 @@ def cmd_query(args, content: bool) -> None:
                           "retrieval": RETRIEVAL["mode"],
                           "fallback_reason": (RETRIEVAL["reason"]
                                               if RETRIEVAL["mode"] != "semantic" else ""),
-                          "scores": scores})
+                          "scores": scores, "project": project, "also": also,
+                          "project_source": project_source})
 
 
 def cmd_index(_args) -> None:
@@ -2823,14 +2965,24 @@ def cmd_lint(_args, paths: Paths | None = None) -> None:
         lines = [line for line in note.body.splitlines() if line.strip()]
         if note.core and len(lines) > MAX_CORE_LINES:
             warnings.append(f"{nid}: core note has {len(lines)} lines (max {MAX_CORE_LINES})")
+    entry_bytes: dict[str, int] = {}
     for nid, note in graph.notes.items():
-        if is_project_entry(nid) and len(note.body) > MAX_ENTRY_CHARS:
+        project = project_entry(nid, note.meta)
+        if project is None:
+            continue
+        entry_bytes[project] = entry_bytes.get(project, 0) + len(note.body.encode("utf-8"))
+        if len(note.body) > MAX_ENTRY_CHARS:
             parts = nid.split("/")
             fix = (f'run: python "{Path(__file__).resolve()}" rotate {parts[1]}'
                    if parts[2].endswith("-status")
                    else f"move older content to {parts[1]}-history")
             errors.append(f"{nid}: project entry note has {len(note.body)} chars "
                           f"(max {MAX_ENTRY_CHARS}); {fix}")
+    for project, size in sorted(entry_bytes.items()):
+        if size > MAX_ENTRY_TOTAL_BYTES:
+            warnings.append(f"projects/{project}: entry notes total {size} bytes "
+                            f"(about {MAX_ENTRY_TOTAL_BYTES} is the most a task should start "
+                            f"with); shorten them or drop `entry: true` from some")
     for nid, note in graph.notes.items():
         if note.meta.get("type") == "task" or nid.startswith("inbox/"):
             continue  # task notes are working logs, not search content
@@ -2865,6 +3017,8 @@ def main() -> None:
         p.add_argument("--no-semantic", action="store_true", help="keyword match only")
         p.add_argument("--project", help="seed projects/<name>/* notes (default: detect from cwd)")
         p.add_argument("--no-project", action="store_true", help="disable project detection")
+        p.add_argument("--also", help="with --project: also seed this project's entry notes "
+                                      "(status, overview, entry: true)")
         if name == "query":
             p.add_argument("--core", action="store_true", help="include core notes")
         else:

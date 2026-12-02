@@ -714,6 +714,57 @@ def _machine_json(data: Path) -> dict:
     return _load_existing_config(data / ".graph" / "machine.json")
 
 
+# --- project_map (folder -> project) -------------------------------------------------
+
+def _map_file(data: Path, shared: bool) -> Path:
+    return data / "vault.config.json" if shared else data / ".graph" / "machine.json"
+
+
+def _map_entries(data: Path) -> list[tuple[str, str, object]]:
+    """(source label, key, raw value) of every project_map entry, shared file first."""
+    out = []
+    for label, shared in (("shared", True), (".graph/machine.json", False)):
+        raw = _load_existing_config(_map_file(data, shared)).get("project_map")
+        if isinstance(raw, dict):
+            out += [(label, str(key), value) for key, value in raw.items()]
+    return out
+
+
+def _map_folders(paths: "g.Paths", key: str) -> list[Path]:
+    """Folders a project_map key names on this computer (relative keys: one per root)."""
+    if os.path.isabs(key):
+        return [Path(key)]
+    return [root / key for root in g.project_roots(paths)]
+
+
+def _map_key(paths: "g.Paths", raw: str, shared: bool) -> str:
+    """The key stored for a folder: relative to the project root it sits under (POSIX),
+    else the absolute path (machine.json only)."""
+    folder = Path(raw).expanduser().resolve()
+    for root in g.project_roots(paths):
+        if root in folder.parents:
+            return folder.relative_to(root).as_posix()
+    if shared:
+        sys.exit(f"machine: {folder} is not under a project root, so it cannot go into the "
+                 "shared vault.config.json (it would be a path of this computer); drop "
+                 "--shared to keep it in this computer's machine.json")
+    return str(folder)
+
+
+def _set_project_map(data: Path, shared: bool, mapping: dict) -> Path:
+    """Write `project_map` into vault.config.json or machine.json, keeping every other
+    key; an empty map removes the key."""
+    path = _map_file(data, shared)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    config = _load_existing_config(path)
+    if mapping:
+        config["project_map"] = mapping
+    else:
+        config.pop("project_map", None)
+    g.atomic_write_text(path, json.dumps(config, indent=2, ensure_ascii=False) + "\n")
+    return path
+
+
 def _learned_file(data: Path, name: str) -> Path:
     return g.Paths(g.ENGINE, data).learned_dir / f"{name}.json"
 
@@ -889,6 +940,40 @@ def cmd_machine(args: argparse.Namespace) -> None:
     if getattr(args, "engine_developer", None) is not None:
         updates["engine_developer"] = getattr(args, "engine_developer") == "on"
 
+    shared = bool(getattr(args, "shared", False))
+    map_specs = getattr(args, "map", None) or []
+    unmap_specs = getattr(args, "unmap", None) or []
+    also = getattr(args, "also", None)
+    if (shared or also) and not (map_specs or unmap_specs):
+        sys.exit("machine: --shared and --also go with --map (or --unmap)")
+    if also is not None and not (map_specs and g._valid_project_name(also)):
+        sys.exit("machine: --also needs --map and a project name")
+    if map_specs or unmap_specs:
+        existing = _load_existing_config(_map_file(data, shared)).get("project_map")
+        mapping = dict(existing) if isinstance(existing, dict) else {}
+        for spec in map_specs:
+            folder, _, project = spec.rpartition("=")
+            if not folder.strip() or not g._valid_project_name(project):
+                sys.exit(f"machine: --map expects FOLDER=PROJECT (a project name, no slashes), "
+                         f"got {spec!r}")
+            key = _map_key(paths, folder.strip(), shared)
+            mapping[key] = {"project": project, "also": [also]} if also else project
+            if not Path(folder.strip()).expanduser().is_dir():
+                print(f"  note: {folder.strip()} is not a folder on this computer yet")
+            print(f"  mapped: {key} -> {project}" + (f" (also {also})" if also else ""))
+        for raw in unmap_specs:
+            keys = {raw.strip(), raw.strip().replace("\\", "/").strip("/")}
+            try:
+                keys.add(_map_key(paths, raw.strip(), shared))
+            except SystemExit:
+                pass
+            removed = [k for k in keys if mapping.pop(k, None) is not None]
+            print(f"  unmapped: {raw}" if removed else
+                  f"  note: no map entry for {raw} in {_map_file(data, shared).name}")
+        written = _set_project_map(data, shared, mapping)
+        print(f"  wrote: {written.relative_to(data).as_posix()} (project_map); "
+              "nothing else was changed")
+
     if updates:
         _write_machine_json(data, updates)
         print(f"  wrote: .graph/machine.json ({', '.join(updates)}); nothing else was changed")
@@ -907,6 +992,13 @@ def cmd_machine(args: argparse.Namespace) -> None:
     print(f"machine name: {g.machine_name(paths)} ({source})")
     print("project roots: " + ", ".join(str(r) for r in g.project_roots(paths)))
     print("engine developer machine: " + ("yes" if saved.get("engine_developer") is True else "no"))
+    entries = _map_entries(data)
+    print("project map: " + ("" if entries else "(empty)"))
+    for label, key, value in entries:
+        parsed = g.parse_map_value(value)
+        shown = (f"{parsed[0]}" + (f" (also {parsed[1][0]})" if parsed[1] else "")
+                 if parsed else "(malformed, ignored)")
+        print(f"  {key} -> {shown}  [{label}]")
 
 
 # --- doctor ------------------------------------------------------------------------
@@ -1438,6 +1530,28 @@ def cmd_doctor(args: argparse.Namespace) -> None:
                           "computer (ignored here): manual: run migrate on the computer they belong to")
 
     if data is not None:
+        map_paths = g.Paths(g.ENGINE, data)
+        for label, key, value in _map_entries(data):
+            parsed = g.parse_map_value(value)
+            where = "vault.config.json" if label == "shared" else ".graph/machine.json"
+            unmap = _graph_cmd(f"machine --unmap {key}" + (" --shared" if label == "shared" else ""))
+            if parsed is None:
+                check("WARN", f"project_map entry {key} in {where} is malformed (ignored): "
+                              f"fix it by hand or remove it with {unmap}")
+                continue
+            if isinstance(value, dict) and len([a for a in g._as_list(value.get("also"))]) > 1:
+                check("WARN", f"project_map entry {key} in {where} lists more than one also "
+                              f"(only the first is used): edit {where}")
+            if not any(f.is_dir() for f in _map_folders(map_paths, key)):
+                check("WARN", f"project_map entry {key} in {where}: folder not found on this "
+                              f"computer: remove it with {unmap}")
+            for name in (parsed[0], *parsed[1]):
+                if not g.has_project_notes(map_paths, name):
+                    check("WARN", f"project_map entry {key} in {where}: project {name} has no "
+                                  f"notes under projects/{name}/: add them (see "
+                                  f"{_graph_cmd('projects --ask')}) or remove the entry with {unmap}")
+
+    if data is not None:
         ci_ref = ref
         if status == "dev":
             try:
@@ -1747,6 +1861,16 @@ def register(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--engine-developer", choices=("on", "off"),
                    help="mark this computer as the engine developer's (doctor then accepts the "
                         "dev channel instead of warning about it)")
+    p.add_argument("--map", action="append", metavar="FOLDER=PROJECT",
+                   help="map a folder to a project (repeatable); saved relative to the "
+                        "project root it is under, else as an absolute path")
+    p.add_argument("--unmap", action="append", metavar="FOLDER",
+                   help="remove the map entry for a folder (repeatable)")
+    p.add_argument("--also", metavar="PROJECT",
+                   help="with --map: a second project whose entry notes the folder also loads")
+    p.add_argument("--shared", action="store_true",
+                   help="with --map/--unmap: use the shared vault.config.json instead of "
+                        "this computer's machine.json")
     p.set_defaults(func=cmd_machine)
 
     p = sub.add_parser("doctor", help="check the onboarding setup, one line per check")
