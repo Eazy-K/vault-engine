@@ -11,6 +11,7 @@ weights:
 ## What to write
 - Write lasting, important information: preferences, decisions, project facts, things learned.
 - Don't write information that only matters for that one conversation.
+- Write user corrections and standing preferences to a note, with the date. Other models and machines cannot read an agent's private memory, so it holds only a one-line pointer.
 - Try to update an existing note first, don't create a duplicate. Delete or fix information that turns out to be wrong.
 
 ## How to write

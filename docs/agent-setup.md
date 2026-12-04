@@ -384,6 +384,9 @@ available, want me to check what changed?"). If they agree:
    skill and the git-guard hook, and an `INFO` when `config.toml`'s
    `model_reasoning_effort` differs from `worker-medium`'s. Without the CLI it prints
    one `INFO` line and skips the CLI checks.
+   `doctor` also prints one `INFO` line counting Claude's private memory records
+   (`projects/*/memory/` in the Claude config dir): records, project folders and records
+   with no `[[note]]` link to a vault note. It only counts and never affects the exit code.
 
 Only 0.3.0 and later check for new versions and have `update`. On 0.1.0 and 0.2.0 you
 get no update line, and `update` fails with `invalid choice: 'update'`; use the next
