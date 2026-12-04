@@ -1217,6 +1217,33 @@ def state_file_problems(paths: "g.Paths") -> list[tuple[Path, str]]:
     return found
 
 
+def agent_memory_counts(claude_dir: Path, note_ids: set[str]) -> tuple[int, int, int]:
+    """Count Claude's private memory records under `<claude_dir>/projects/*/memory/`:
+    (records, project folders with a memory dir, records with no `[[name]]` link to a
+    vault note). `MEMORY.md` is the index, not a record. A link counts when its name
+    equals a note id or a note's last path part, ignoring case, `|alias` and `#heading`.
+    The engine only counts; it never changes a record."""
+    names = {n.casefold() for n in note_ids} | {n.rsplit("/", 1)[-1].casefold() for n in note_ids}
+    records = folders = unlinked = 0
+    for memory in sorted((claude_dir / "projects").glob("*/memory")):
+        if not memory.is_dir():
+            continue
+        folders += 1
+        for record in sorted(memory.glob("*.md")):
+            if record.name == "MEMORY.md" or not record.is_file():
+                continue
+            records += 1
+            try:
+                text = record.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+            targets = (m.split("|")[0].split("#")[0].strip().casefold()
+                       for m in re.findall(r"\[\[([^\]\n]+)\]\]", text))
+            if not any(t in names for t in targets):
+                unlinked += 1
+    return records, folders, unlinked
+
+
 def cmd_doctor(args: argparse.Namespace) -> None:
     if getattr(args, "live", False):
         # Only the live pipeline checks (probe task + SubagentStop record), nothing else.
@@ -1407,6 +1434,14 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         check("WARN", f"unconfirmed Claude config dirs: {', '.join(str(c) for c in unconfirmed)} "
                       f"(ask the user: `claude-dirs --ask`; `python \"{graph_py}\" claude-dirs "
                       "--add <path>` to include one)")
+
+    try:
+        note_ids = set(g.load_notes(data, g.Paths(g.ENGINE, data).defaults_dir)) if data else set()
+        records, folders, unlinked = agent_memory_counts(g.claude_config_dir(), note_ids)
+        check("INFO", f"agent memory: {records} records in {folders} project folders, "
+                      f"{unlinked} without a link to a vault note")
+    except Exception:  # an unreadable folder must not hide the other checks
+        pass
 
     codex_hooks = sys.modules.get("codex_hooks")
     codex_home = codex_hooks.codex_home() if codex_hooks is not None else None
