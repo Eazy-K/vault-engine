@@ -2008,6 +2008,24 @@ def read_usage(paths: Paths, include_probe: bool = False) -> list[dict]:
 
 # --- commands ----------------------------------------------------------------
 
+def output_size(text: str) -> int:
+    """UTF-8 bytes `print(text)` adds to the output."""
+    return len(text.encode("utf-8")) + 1
+
+
+def output_room(required_texts, fixed_lines, optional_ids, cap=None) -> int:
+    """Bytes left under the output cap for task notes: the cap minus the core and
+    entry note blocks, the fixed lines and the longest "omitted over budget" line the
+    optional ids could produce. Never negative."""
+    cap = CONTEXT_OUTPUT_CAP if cap is None else cap
+    longest = sorted(optional_ids, key=lambda i: -len(i.encode("utf-8")))[:OMITTED_LISTED]
+    omitted_line = (f"<!-- omitted over budget: {', '.join(longest)}"
+                    f" (+{len(optional_ids)} more) -->")
+    spent = (sum(output_size(t) for t in required_texts)
+             + sum(output_size(x) for x in fixed_lines) + output_size(omitted_line))
+    return max(cap - spent, 0)
+
+
 def apply_output_cap(blocks, pre, mid, load_line, load_shown, post, cap=None):
     """Drop whole note blocks until the total output fits `cap` UTF-8 bytes.
 
@@ -2016,9 +2034,7 @@ def apply_output_cap(blocks, pre, mid, load_line, load_shown, post, cap=None):
     dropped. Returns (kept, removed, omitted_line, warn_line)."""
     cap = CONTEXT_OUTPUT_CAP if cap is None else cap
 
-    def size(text: str) -> int:
-        return len(text.encode("utf-8")) + 1  # print adds a newline
-
+    size = output_size
     fixed = sum(size(x) for x in pre + mid + post)
     if load_shown:
         fixed += size(load_line)
@@ -2112,36 +2128,6 @@ def cmd_query(args, content: bool) -> None:
     # against the budget, so all of it is left for task-relevant notes. Those follow
     # in activation order. A note that does not fit is skipped (listed as omitted)
     # and later notes that do fit still load; no note is cut to fill the budget.
-    budget = args.budget * CHARS_PER_TOKEN
-    used, omitted, loaded, core_loaded = 0, [], [], []
-    blocks = []  # printed note blocks: {"id", "text", "kind": core|entry|task, "activation"}
-    # Compact per-note data for the usage log: {id: [rank, activation, via, learned_share]}
-    scores = {r["id"]: [rank, round(r["activation"], 3), r["via"],
-                        learned_share(graph, r["id"], r["via"])]
-              for rank, r in enumerate(results, 1)}
-    for r in results:
-        note = graph.notes[r["id"]]
-        origin = "core" if r["core"] else (f"via {r['via']}" if r["via"] else "seed")
-        header = f"<!-- note: {note.id} | activation: {r['activation']:.3f} | {origin} -->\n"
-        body = note.body.rstrip()
-        required = r["core"] or (r["via"] is None
-                                 and project_entry(note.id, note.meta) in active)
-        if not required:
-            if used + len(header) + len(body) > budget:
-                omitted.append(note.id)
-                continue
-            used += len(header) + len(body)
-        if r["core"]:
-            core_loaded.append(note.id)
-        else:
-            loaded.append(note.id)
-        blocks.append({"id": note.id, "text": header + body + "\n", "activation": r["activation"],
-                       "kind": "core" if r["core"] else ("entry" if required else "task")})
-    mid = []
-    if omitted:
-        more = len(omitted) - OMITTED_LISTED
-        mid.append(f"<!-- omitted over budget: {', '.join(omitted[:OMITTED_LISTED])}"
-                   f"{f' (+{more} more)' if more > 0 else ''} -->")
     load_line = f"<!-- load a note: python \"{Path(__file__).resolve()}\" show --body <id> -->"
     post: list[str] = []
     task = ""
@@ -2201,6 +2187,50 @@ def cmd_query(args, content: bool) -> None:
               f"did, append nothing; optionally add --outcome ok|partial|fail, and --rework "
               f"if the work needed a redo): python \"{Path(__file__).resolve()}\" reinforce "
               f"--task {task} -->")
+    # The task notes also have to fit what the output cap leaves after the core and
+    # entry notes and the fixed lines; otherwise the budget picks notes that the cap
+    # then drops whole, and only core and entry notes reach the agent. So a task note
+    # loads only if it fits both the budget (characters) and that room (bytes); one
+    # that does not is skipped like any over-budget note and smaller ones still load.
+    budget = args.budget * CHARS_PER_TOKEN
+    used, omitted, loaded, core_loaded = 0, [], [], []
+    blocks = []  # printed note blocks: {"id", "text", "kind": core|entry|task, "activation"}
+    # Compact per-note data for the usage log: {id: [rank, activation, via, learned_share]}
+    scores = {r["id"]: [rank, round(r["activation"], 3), r["via"],
+                        learned_share(graph, r["id"], r["via"])]
+              for rank, r in enumerate(results, 1)}
+    prepared = []
+    for r in results:
+        note = graph.notes[r["id"]]
+        origin = "core" if r["core"] else (f"via {r['via']}" if r["via"] else "seed")
+        header = f"<!-- note: {note.id} | activation: {r['activation']:.3f} | {origin} -->\n"
+        body = note.body.rstrip()
+        required = r["core"] or (r["via"] is None
+                                 and project_entry(note.id, note.meta) in active)
+        prepared.append((r, note, header, body, required))
+    optional_ids = [note.id for _r, note, _h, _b, required in prepared if not required]
+    room = output_room([header + body + "\n" for _r, _n, header, body, required in prepared
+                        if required], pre + post + [load_line], optional_ids)
+    used_bytes = 0
+    for r, note, header, body, required in prepared:
+        if not required:
+            cost = output_size(header + body + "\n")
+            if used + len(header) + len(body) > budget or used_bytes + cost > room:
+                omitted.append(note.id)
+                continue
+            used += len(header) + len(body)
+            used_bytes += cost
+        if r["core"]:
+            core_loaded.append(note.id)
+        else:
+            loaded.append(note.id)
+        blocks.append({"id": note.id, "text": header + body + "\n", "activation": r["activation"],
+                       "kind": "core" if r["core"] else ("entry" if required else "task")})
+    mid = []
+    if omitted:
+        more = len(omitted) - OMITTED_LISTED
+        mid.append(f"<!-- omitted over budget: {', '.join(omitted[:OMITTED_LISTED])}"
+                   f"{f' (+{more} more)' if more > 0 else ''} -->")
     kept, cap_removed, cap_line, warn_line = apply_output_cap(
         blocks, pre, mid, load_line, bool(omitted), post)
     removed_ids = [b["id"] for b in cap_removed]

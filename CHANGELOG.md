@@ -5,6 +5,7 @@ All notable changes to vault-engine. Versions follow [SemVer](https://semver.org
 ## [Unreleased]
 
 ### Changed
+- `context` picks task notes to fit the output cap. Since the project map added a second project's entry notes, core plus entry notes took about 23 KB of the 28000-byte cap; the budget still chose about 15000 characters of task notes and the cap then dropped all of them, so only core and entry notes reached the agent. A task note now loads only if it fits both the budget and the bytes left under the cap (core, entry notes, fixed lines and a reserved `omitted over budget` line); one that does not fit goes to that line and later smaller notes still load. The `omitted over output cap` line now appears only when core and entry notes alone overflow. Output that was under the cap is unchanged.
 - `lint` now warns instead of failing on a learned edge to a missing note, so vault CI no longer breaks after `git rm` of a note or when edges point at notes that are not pushed yet. The warning names the learned file that holds the edge. `reinforce`, `decay` and auto-decay prune this computer's own learned file of such edges and print `pruned N learned edges to missing notes`; other computers' files are never written and are pruned by their own next `reinforce`.
 
 ## [0.20.0] - 2026-11-25
