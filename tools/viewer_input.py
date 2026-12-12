@@ -14,7 +14,9 @@ Exit code 2 (with a message) when the input is refused.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
@@ -122,6 +124,77 @@ def ffmpeg_extract(clip_copy: Path, frames_dir: Path, audio_path: Path) -> tuple
     return seconds, has_audio
 
 
+@contextlib.contextmanager
+def clip_lock(out_root: Path, digest: str):
+    """Exclusive per-clip OS lock (released on crash too): every writer of `clip_<digest>`
+    (the Codex viewer and the standalone CLI) shares it, so runs for one clip go one by one.
+
+    Yields a dict; the caller sets `state["refused"] = True` when the run ended without doing
+    any work. Then, on Windows only, the lock file is removed again if this call created it
+    (after it is released and closed). Directories are never removed (a concurrent call may be
+    between its mkdir and its open). On POSIX the lock file stays: unlinking it would let a
+    waiter lock the deleted inode while a third process locks a fresh file."""
+    state = {"refused": False}
+    lock_path = out_root / f"clip_{digest}.lock"
+    created = not lock_path.exists()
+    fh = None
+    for _ in range(50):  # mkdir right before open; retry if a concurrent cleanup raced us
+        out_root.mkdir(parents=True, exist_ok=True)
+        try:
+            fh = open(lock_path, "a+b")
+            break
+        except FileNotFoundError:
+            continue
+    if fh is None:
+        raise OSError(f"cannot create the lock file {lock_path}")
+    with fh:
+        if os.name == "nt":
+            import errno
+            import msvcrt
+            while True:
+                try:
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)  # retries ~10 s, then OSError
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EDEADLOCK, errno.EACCES):
+                        raise  # not lock contention: do not spin on it forever
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield state
+        finally:
+            if os.name == "nt":
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    if state["refused"] and created and os.name == "nt":
+        try:
+            lock_path.unlink()  # fails (kept) on Windows if another process has it open
+        except OSError:
+            pass
+
+
+def _is_link(path: Path) -> bool:
+    if os.path.islink(path):
+        return True
+    isj = getattr(os.path, "isjunction", None)  # Python 3.12+
+    return bool(isj and isj(path))
+
+
+def _check_target_dir(out_root: Path, name: str) -> None:
+    """`out_root/name` must be absent or a real directory directly under the resolved out_root
+    (not a symlink / junction that would send cleanup somewhere else)."""
+    raw = out_root / name
+    if not os.path.lexists(raw):
+        return
+    if _is_link(raw) or not raw.is_dir() or raw.resolve() != out_root.resolve() / name:
+        raise ValueError(f"{raw} is a link or not a plain directory directly under the out-root; "
+                         "refusing to clean it (nothing was changed)")
+
+
 def clip_digest(clip: Path) -> str:
     """Short content hash that names the clip's working folder (`clip_<digest>`)."""
     clip = Path(clip).resolve()
@@ -139,9 +212,15 @@ def check_target(clip: Path, out_root: Path, forbid: Iterable[str] = (),
     if not clip.is_file():
         raise ValueError(f"clip not found: {clip}")
     out_root = Path(out_root).resolve()
+    for d in (out_root, *out_root.parents):
+        if os.path.lexists(d):
+            if not d.is_dir():
+                raise ValueError(f"out-root {out_root} is not usable: {d} is not a directory")
+            break
     if _is_inside(out_root, clip.parent):
         raise ValueError(f"out-root {out_root} is the clip's own folder or inside it")
     digest = clip_digest(clip)
+    _check_target_dir(out_root, f"clip_{digest}")
     target = (out_root / f"clip_{digest}").resolve()
     if _in_git_tree(target):
         raise ValueError(f"{target} is inside a git work tree; pick another --out-root")
@@ -161,7 +240,8 @@ def check_target(clip: Path, out_root: Path, forbid: Iterable[str] = (),
 
 
 def prepare(clip: Path, out_root: Path, creative_brief: str | None = None, lang: str = DEFAULT_LANG,
-            forbid: Iterable[str] = (), extract: Callable | None = None, mode: str = "frames") -> dict:
+            forbid: Iterable[str] = (), extract: Callable | None = None, mode: str = "frames",
+            locked_digest: str | None = None) -> dict:
     """Build the viewer input for `clip` under `out_root`.
 
     mode "frames" (Claude worker-viewer): 1 fps frames + audio.wav, no copy of the clip.
@@ -173,11 +253,37 @@ def prepare(clip: Path, out_root: Path, creative_brief: str | None = None, lang:
     `extract(dir, clip)` -> (seconds, has_audio) is injectable for tests (frames mode); the
     default uses ffmpeg/ffprobe on the source clip and writes `<dir>/frames/tNNNN.png` and
     `<dir>/audio.wav`. Raises ValueError if the target dir would be in a git work tree,
-    contain a forbidden token, or if out_root is the clip's own folder or inside it."""
+    contain a forbidden token, or if out_root is the clip's own folder or inside it.
+
+    Takes the per-clip lock itself, unless the caller already holds it and passes its digest as
+    `locked_digest` (then it is not re-acquired; the clip must still hash to that digest)."""
     del creative_brief
     if mode not in MODES:
         raise ValueError(f"unsupported mode: {mode!r} (use frames or video)")
     clip, target, reuse = check_target(clip, out_root, forbid, mode)
+    out_root = Path(out_root).resolve()
+    digest = target.name[len("clip_"):]
+    if locked_digest is None:
+        with clip_lock(out_root, digest) as state:
+            try:
+                return _prepare_locked(clip, out_root, target, reuse, digest, lang, extract, mode)
+            except ValueError:
+                state["refused"] = True
+                raise
+    if locked_digest != digest:
+        raise ValueError(f"the clip changed: its digest is {digest}, the lock held is {locked_digest}")
+    return _prepare_locked(clip, out_root, target, reuse, digest, lang, extract, mode)
+
+
+def _prepare_locked(clip: Path, out_root: Path, target: Path, reuse: bool, digest: str, lang: str,
+                    extract: Callable | None, mode: str) -> dict:
+    """The writing part of `prepare`; the caller holds the lock of `clip_<digest>`. The clip is
+    read once: its bytes must hash to the locked digest, and exactly these bytes are written."""
+    data = clip.read_bytes()
+    if hashlib.sha256(data).hexdigest()[:8] != digest:
+        raise ValueError(f"{clip} changed while it was being prepared (digest no longer {digest}); "
+                         "nothing was changed")
+    _check_target_dir(out_root, f"clip_{digest}")
     target.mkdir(parents=True, exist_ok=True)
     for stale in (target / "frames", target / "audio.wav", *target.glob("clip.*")):
         if reuse and stale == clip:
@@ -189,7 +295,7 @@ def prepare(clip: Path, out_root: Path, creative_brief: str | None = None, lang:
     if mode == "video":
         clip_copy = target / f"clip{clip.suffix.lower()}"
         if not reuse:
-            shutil.copyfile(clip, clip_copy)
+            clip_copy.write_bytes(data)
         prompt = build_video_prompt(clip_copy, lang)
         (target / "prompt.txt").write_text(prompt, encoding="utf-8", newline="\n")
         return {"dir": target, "clip": clip_copy, "frames_dir": None, "seconds": None,
@@ -224,7 +330,7 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     try:
         res = prepare(args.clip, args.out_root, args.brief, args.lang, args.forbid, mode=args.mode)
-    except (ValueError, subprocess.CalledProcessError, FileNotFoundError) as exc:
+    except (ValueError, subprocess.CalledProcessError, OSError) as exc:
         print(f"viewer-input: {exc}", file=sys.stderr)
         return 2
     sys.stdout.buffer.write(res["prompt"].encode("utf-8"))

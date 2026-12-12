@@ -182,6 +182,39 @@ class TestOutputCheckerStrict(unittest.TestCase):
         self.assertTrue(chk(GOOD.replace("Audio: evaluated", "Audio: evaluated, mostly")))
 
 
+class TestOutputCheckerSections(unittest.TestCase):
+    H = codex_worker.VIEWER_HEADINGS
+
+    def chk(self, text):
+        return codex_worker.check_viewer_output(text)
+
+    def test_contradictory_audio_lines_and_empty_last_section_rejected(self):
+        t = ("1. What happened\nA.\n2. What I felt\nB.\n3. What I expected next\nC.\n"
+             "4. Distraction\nAudio: not evaluated \u2014 sessiz\nAudio: evaluated\n")
+        self.assertTrue(self.chk(t))
+        self.assertTrue(any("empty section" in p for p in self.chk(t)))
+        self.assertTrue(any("exactly one" in p for p in self.chk(t)))
+
+    def test_first_three_filled_last_empty_rejected(self):
+        t = ("1. What happened\nA.\n2. What I felt\nB.\n3. What I expected next\nC.\n"
+             "4. Distraction\nAudio: evaluated\n")
+        self.assertTrue(self.chk(t))
+
+    def test_separator_only_section_rejected(self):
+        self.assertTrue(self.chk(GOOD.replace("None.", "---")))
+        self.assertTrue(self.chk(GOOD.replace("Calm.", "---\n * \n")))
+
+    def test_audio_must_be_single_and_last(self):
+        self.assertTrue(self.chk(GOOD.replace("A dog runs.", "Audio: evaluated")))
+        self.assertTrue(self.chk(GOOD + "Audio: evaluated\n"))
+
+    def test_valid_tr_en_still_pass(self):
+        tr = ("1. What happened\nBir k\u00f6pek.\n2. What I felt\nSakin.\n3. What I expected next\nKesme.\n"
+              "4. Distraction\nYok.\nAudio: not evaluated \u2014 ses yok\n")
+        self.assertEqual(self.chk(tr), [])
+        self.assertEqual(self.chk(GOOD), [])
+
+
 class TestStrictFlow(ViewerBase):
     def test_valid_tr_and_en_exit_0_invalid_exit_4(self):
         tr = ("1. What happened\nBir k\u00f6pek ko\u015fuyor.\n2. What I felt\nSakin.\n"
@@ -191,6 +224,10 @@ class TestStrictFlow(ViewerBase):
         self.assertEqual(self.run_flow(result=(0, GOOD))[0], 0)
         bad = "\n".join(reversed(codex_worker.VIEWER_HEADINGS)) + "\nAudio: banana\n"
         self.assertEqual(self.run_flow(result=(0, bad))[0], 4)
+        contradictory = ("1. What happened\nA.\n2. What I felt\nB.\n3. What I expected next\nC.\n"
+                         "4. Distraction\nAudio: not evaluated \u2014 sessiz\nAudio: evaluated\n")
+        self.assertEqual(self.run_flow(result=(0, contradictory))[0], 4)
+        self.assertEqual(self.run_flow(result=(0, GOOD.replace("None.", "---")))[0], 4)
 
 
 class TestFlow(ViewerBase):

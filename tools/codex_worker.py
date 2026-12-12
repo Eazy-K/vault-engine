@@ -7,7 +7,6 @@ changed files, token usage, acceptance result. Pure stdlib; never uses
 `danger-full-access`."""
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import re
@@ -20,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 import graph as g
+import viewer_input
 
 PROFILES = ("worker-low", "worker-medium")
 DEFAULT_PROFILE = "worker-medium"
@@ -531,7 +531,9 @@ def check_viewer_output(text: str) -> list[str]:
     if not AUDIO_LINE_RE.match(last):
         problems.append("the last line must be 'Audio: evaluated' or "
                         "'Audio: not evaluated \u2014 <reason>'")
-    body = plains[:-1] if plains[-1].startswith("Audio:") else plains
+    if sum(p.startswith("Audio:") for p in plains) != 1:
+        problems.append("exactly one 'Audio:' line is required")
+    body = [p for p in plains if not p.startswith("Audio:")]
     positions = []
     for heading in VIEWER_HEADINGS:
         found = [k for k, p in enumerate(body) if p.startswith(heading)]
@@ -546,8 +548,8 @@ def check_viewer_output(text: str) -> list[str]:
     elif len(present) == len(VIEWER_HEADINGS):
         for n, heading in enumerate(VIEWER_HEADINGS):
             end = positions[n + 1] if n + 1 < len(positions) else len(body)
-            inline = body[positions[n]][len(heading):].strip(" :.-*_`")
-            if not inline and not any(body[positions[n] + 1:end]):
+            content = " ".join([body[positions[n]][len(heading):], *body[positions[n] + 1:end]])
+            if not re.search(r"\w", content):  # empty, or only separators such as `---`
                 problems.append(f"empty section: {heading}")
     return problems
 
@@ -571,60 +573,12 @@ def exec_viewer(argv: list[str], timeout: int) -> tuple[int | None, str, str, bo
     return proc.returncode, so.decode("utf-8", "replace"), se.decode("utf-8", "replace"), False
 
 
-@contextlib.contextmanager
-def clip_lock(out_root: Path, digest: str):
-    """Exclusive per-clip OS lock (released on crash too): concurrent viewer runs for the same
-    clip share one folder and one `viewer_out.txt`, so they run one after another.
-
-    Yields a dict; the caller sets `state["refused"] = True` when the run ended without doing
-    any work. Then, on Windows only, the lock file (and out_root with its missing parents) are
-    removed again if this call created them (after it is released and closed). On POSIX the
-    lock file stays: unlinking it would let a waiter lock the deleted inode while a third
-    process locks a fresh file."""
-    state = {"refused": False}
-    missing = [p for p in (out_root, *out_root.parents) if not p.exists()]
-    out_root.mkdir(parents=True, exist_ok=True)
-    lock_path = out_root / f"clip_{digest}.lock"
-    created = not lock_path.exists()
-    with open(lock_path, "a+b") as fh:
-        if os.name == "nt":
-            import errno
-            import msvcrt
-            while True:
-                try:
-                    fh.seek(0)
-                    msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)  # retries ~10 s, then OSError
-                    break
-                except OSError as exc:
-                    if exc.errno not in (errno.EDEADLOCK, errno.EACCES):
-                        raise  # not lock contention: do not spin on it forever
-        else:
-            import fcntl
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        try:
-            yield state
-        finally:
-            if os.name == "nt":
-                fh.seek(0)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-    if state["refused"] and created and os.name == "nt":
-        try:
-            lock_path.unlink()  # fails (kept) on Windows if another process has it open
-        except OSError:
-            return
-        for d in missing:  # deepest first (out_root, then its parents); only dirs this call created, only if empty
-            try:
-                d.rmdir()
-            except OSError:
-                break
+clip_lock = viewer_input.clip_lock  # one lock for every writer of clip_<digest>
 
 
 def run_viewer(args) -> int:
     """Blind-viewer flow. Returns the exit code: 0 ok, 2 bad input, 3 codex/version failure,
     4 invalid viewer output. Never retries and never switches model."""
-    import viewer_input
     prof = load_profile(args.profile)
     if not prof["model"] or not prof["effort"]:
         raise WorkerError(f"profile {args.profile} has no model / model_reasoning_effort")
@@ -649,16 +603,16 @@ def run_viewer(args) -> int:
         print(f"viewer: {exc}", file=sys.stderr)
         return 2
     with clip_lock(Path(args.out_root).resolve(), digest) as state:
-        rc = _run_viewer_locked(args, viewer_input, prof, exe)
+        rc = _run_viewer_locked(args, viewer_input, prof, exe, digest)
         state["refused"] = rc == 2
         return rc
 
 
-def _run_viewer_locked(args, viewer_input, prof, exe) -> int:
+def _run_viewer_locked(args, viewer_input, prof, exe, digest) -> int:
     """From input preparation to the validated reply, under the per-clip lock."""
     try:
         prep = viewer_input.prepare(Path(args.clip), Path(args.out_root), args.brief, args.lang,
-                                    args.forbid, mode="video")
+                                    args.forbid, mode="video", locked_digest=digest)
     except (ValueError, OSError) as exc:
         print(f"viewer: {exc}", file=sys.stderr)
         return 2
