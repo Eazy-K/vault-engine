@@ -149,7 +149,7 @@ class TestRefusedRunLeavesNothing(Tmp):
         self.assertEqual(self.tree(self.tmp), before)
 
     def late_refusal(self):
-        with mock.patch.object(sys.modules["viewer_input"], "prepare", side_effect=ValueError("late refusal")):
+        with mock.patch.object(codex_worker.viewer_input, "prepare", side_effect=ValueError("late refusal")):
             self.assertEqual(self.run_it(), 2)
 
     def test_refusal_after_lock_removes_lock_but_keeps_dirs(self):
