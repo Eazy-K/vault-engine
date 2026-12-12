@@ -286,7 +286,7 @@ class TestFlow(ViewerBase):
         snaps = []
         for brief in (HEROIC, BLEAK):
             self.run_flow(brief=brief)
-            d = next((self.tmp / "out").glob("clip_*"))
+            d = next(p for p in (self.tmp / "out").glob("clip_*") if p.is_dir())
             snaps.append({p.name: p.read_bytes() for p in d.iterdir()
                           if p.name != codex_worker.VIEWER_OUT_NAME})
         self.assertEqual(snaps[0], snaps[1])
