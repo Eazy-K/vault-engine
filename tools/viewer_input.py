@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Input builder for the blind `worker-viewer` agent (stdlib only).
+
+Copies a clip to a neutral folder outside any git work tree, extracts one frame per
+second (`frames/t0000.png`, file name = second) and, if the clip has an audio stream,
+`audio.wav`, then builds a fixed, neutral prompt. Whatever the creative description of
+the clip is, the prompt is byte-identical: it only names the frames folder, the frame
+count and the audio file.
+
+    py -3 tools/viewer_input.py --clip X [--out-root DIR] [--lang en|tr] [--forbid TOKEN ...]
+
+Exit code 2 (with a message) when the input is refused.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Callable, Iterable
+
+FRAME_WIDTH = 960
+
+_TEXT = {
+    "en": {
+        "intro": "Watch this clip from start to finish, with sound. You get it as frames and an audio file.",
+        "frames": "Frames folder: {frames_dir}\nThere are {count} frames, one per second ({seconds} s in total). "
+                  "The file name is the second: t0007.png is second 7. Open every frame in order.",
+        "audio": "Audio file: {audio}\nIf you cannot hear it, say so.",
+        "no_audio": "There is no audio file. Say that audio was not evaluated.",
+        "task": "Tell what happened in your own words. What did you feel, and what did you expect next? "
+                "If your attention drifted, write the most noticeable moment with its second. "
+                "If it did not drift, say so.",
+        "format": "Answer in English, in exactly four sections with these headings:\n"
+                  "1. What happened\n2. What I felt\n3. What I expected next\n4. Distraction\n"
+                  "Then a final line: `Audio: evaluated` or `Audio: not evaluated — <reason>`.",
+    },
+    "tr": {
+        "intro": "Klibi baştan sona sesli izle. Klip sana kareler ve bir ses dosyası olarak veriliyor.",
+        "frames": "Kare klasörü: {frames_dir}\nSaniyede bir kare var, toplam {count} kare ({seconds} sn). "
+                  "Dosya adı saniyedir: t0007.png 7. saniyedir. Her kareyi sırayla aç.",
+        "audio": "Ses dosyası: {audio}\nDuyamıyorsan bunu belirt.",
+        "no_audio": "Ses dosyası yok. Sesi değerlendirmediğini belirt.",
+        "task": "Ne olduğunu kendi sözlerinle anlat. Ne hissettin, devamında ne bekledin? "
+                "Dikkatin dağıldıysa en belirgin anı zamanıyla yaz. Dağılmadıysa bunu belirt.",
+        "format": "Türkçe cevap ver; tam olarak şu başlıklarla dört bölüm yaz:\n"
+                  "1. What happened (Ne oldu)\n2. What I felt (Ne hissettim)\n"
+                  "3. What I expected next (Devamında ne bekledim)\n4. Distraction (Dikkat dağılması)\n"
+                  "Sonra son satır: `Audio: evaluated` veya `Audio: not evaluated — <neden>`.",
+    },
+}
+
+
+def build_prompt(frames_dir, seconds: int, audio_path, lang: str = "en") -> str:
+    """Fixed neutral task text; only the folder, frame count/duration and audio line vary."""
+    if lang not in _TEXT:
+        raise ValueError(f"unsupported language: {lang!r} (use en or tr)")
+    t = _TEXT[lang]
+    audio = t["audio"].format(audio=audio_path) if audio_path else t["no_audio"]
+    parts = [t["intro"],
+             t["frames"].format(frames_dir=frames_dir, count=seconds, seconds=seconds),
+             audio, t["task"], t["format"]]
+    return "\n\n".join(parts) + "\n"
+
+
+def _in_git_tree(path: Path) -> bool:
+    for p in (path, *path.parents):
+        if (p / ".git").exists():
+            return True
+    return False
+
+
+def _is_inside(path: Path, parent: Path) -> bool:
+    return path == parent or parent in path.parents
+
+
+def ffmpeg_extract(clip_copy: Path, frames_dir: Path, audio_path: Path) -> tuple[int, bool]:
+    """Extract 1 fps frames (t0000.png ...) and audio.wav. Returns (seconds, has_audio)."""
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    for old in frames_dir.glob("t*.png"):
+        old.unlink()
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(clip_copy),
+                    "-vf", f"fps=1,scale={FRAME_WIDTH}:-2", "-start_number", "0",
+                    str(frames_dir / "t%04d.png")], check=True)
+    seconds = len(list(frames_dir.glob("t*.png")))
+    probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a",
+                            "-show_entries", "stream=index", "-of", "csv=p=0", str(clip_copy)],
+                           capture_output=True, text=True, check=True)
+    has_audio = bool(probe.stdout.strip())
+    if audio_path.exists():
+        audio_path.unlink()
+    if has_audio:
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(clip_copy), "-vn",
+                        str(audio_path)], check=True)
+    return seconds, has_audio
+
+
+def prepare(clip: Path, out_root: Path, creative_brief: str | None = None, lang: str = "en",
+            forbid: Iterable[str] = (), extract: Callable | None = None) -> dict:
+    """Build the viewer input for `clip` under `out_root`.
+
+    `creative_brief` is accepted and deliberately discarded: the viewer must not be primed,
+    so the prompt is byte-identical for any description of the clip.
+
+    `extract(dir, clip_copy)` -> (seconds, has_audio) is injectable for tests; the default
+    uses ffmpeg/ffprobe and writes `<dir>/frames/tNNNN.png` and `<dir>/audio.wav`.
+    Raises ValueError if the target dir would be in a git work tree, contain a forbidden
+    token, or if out_root is the clip's own folder or inside it."""
+    del creative_brief
+    clip = Path(clip).resolve()
+    if not clip.is_file():
+        raise ValueError(f"clip not found: {clip}")
+    out_root = Path(out_root).resolve()
+    if _is_inside(out_root, clip.parent):
+        raise ValueError(f"out-root {out_root} is the clip's own folder or inside it")
+    digest = hashlib.sha256(clip.read_bytes()).hexdigest()[:8]
+    target = (out_root / f"clip_{digest}").resolve()
+    if _in_git_tree(target):
+        raise ValueError(f"{target} is inside a git work tree; pick another --out-root")
+    low = str(target).lower()
+    for token in forbid:
+        if token and token.lower() in low:
+            raise ValueError(f"forbidden token {token!r} appears in the path {target}")
+    target.mkdir(parents=True, exist_ok=True)
+    clip_copy = target / f"clip{clip.suffix.lower()}"
+    shutil.copyfile(clip, clip_copy)
+    frames_dir = target / "frames"
+    audio_path = target / "audio.wav"
+    if extract is None:
+        seconds, has_audio = ffmpeg_extract(clip_copy, frames_dir, audio_path)
+    else:
+        seconds, has_audio = extract(target, clip_copy)
+    audio = audio_path if has_audio else None
+    prompt = build_prompt(frames_dir, seconds, audio, lang)
+    (target / "prompt.txt").write_text(prompt, encoding="utf-8", newline="\n")
+    return {"dir": target, "clip": clip_copy, "frames_dir": frames_dir, "seconds": seconds,
+            "audio": audio, "prompt": prompt}
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Build the blind worker-viewer input for a clip.")
+    ap.add_argument("--clip", required=True, type=Path)
+    ap.add_argument("--out-root", type=Path,
+                    default=Path(tempfile.gettempdir()) / "viewer-input")
+    ap.add_argument("--brief", default=None, help="accepted and ignored (the viewer is never primed)")
+    ap.add_argument("--lang", choices=sorted(_TEXT), default="en")
+    ap.add_argument("--forbid", nargs="*", default=[], metavar="TOKEN",
+                    help="refuse if the working path contains any of these tokens")
+    args = ap.parse_args(argv)
+    try:
+        res = prepare(args.clip, args.out_root, args.brief, args.lang, args.forbid)
+    except (ValueError, subprocess.CalledProcessError, FileNotFoundError) as exc:
+        print(f"viewer-input: {exc}", file=sys.stderr)
+        return 2
+    sys.stdout.buffer.write(res["prompt"].encode("utf-8"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

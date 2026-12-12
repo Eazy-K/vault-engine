@@ -168,7 +168,8 @@ class TestBudgetGuard(unittest.TestCase):
                       out["hookSpecificOutput"]["permissionDecisionReason"])
 
     def test_design_roles_have_their_caps(self):
-        for role, cap in (("worker-design", 60), ("worker-design-verify", 25)):
+        for role, cap in (("worker-design", 60), ("worker-design-verify", 25),
+                          ("worker-viewer", 12)):
             with self.subTest(role=role):
                 marker = self.data / ".graph" / "budget-warn" / "a1"
                 if marker.exists():
@@ -204,6 +205,7 @@ class TestFallbackTableParity(unittest.TestCase):
         self.assertEqual(mod._FallbackBudgets.ROLES, budgets.FALLBACK_ROLES)
         self.assertEqual(mod._FallbackBudgets.ROLES["worker-design"], 60)
         self.assertEqual(mod._FallbackBudgets.ROLES["worker-design-verify"], 25)
+        self.assertEqual(mod._FallbackBudgets.ROLES["worker-viewer"], 12)
 
 
 if __name__ == "__main__":

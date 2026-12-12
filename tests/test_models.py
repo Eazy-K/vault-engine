@@ -48,6 +48,7 @@ WORKER_VERIFY_TEMPLATE = (TOOLS_DIR / "claude-agents" / "worker-verify.md").read
 WORKER_DESIGN_TEMPLATE = (TOOLS_DIR / "claude-agents" / "worker-design.md").read_text(encoding="utf-8")
 WORKER_DESIGN_VERIFY_TEMPLATE = (TOOLS_DIR / "claude-agents"
                                  / "worker-design-verify.md").read_text(encoding="utf-8")
+WORKER_VIEWER_TEMPLATE = (TOOLS_DIR / "claude-agents" / "worker-viewer.md").read_text(encoding="utf-8")
 
 
 def _ns(**kwargs) -> Namespace:
@@ -55,6 +56,7 @@ def _ns(**kwargs) -> Namespace:
                 worker_medium=None, worker_medium_effort=None, worker_verify=None,
                 worker_verify_effort=None, worker_design=None, worker_design_effort=None,
                 worker_design_verify=None, worker_design_verify_effort=None,
+                worker_viewer=None, worker_viewer_effort=None,
                 this_computer=False,
                 apply=False, data=None, settings=None, agents_dir=None)
     base.update(kwargs)
@@ -87,6 +89,8 @@ class ModelsTestCase(unittest.TestCase):
                                                       newline="\n")
         (self.agents / "worker-design-verify.md").write_text(
             WORKER_DESIGN_VERIFY_TEMPLATE, encoding="utf-8", newline="\n")
+        (self.agents / "worker-viewer.md").write_text(
+            WORKER_VIEWER_TEMPLATE, encoding="utf-8", newline="\n")
 
 
 class TestWorkerVerifyDiffInstruction(unittest.TestCase):
@@ -104,6 +108,7 @@ class TestShowDefaults(ModelsTestCase):
         self.assertIn("worker-verify: model=sonnet (default)", out)
         self.assertIn("worker-design: model=opus (default)  effort=high (default)", out)
         self.assertIn("worker-design-verify: model=opus (default)  effort=medium (default)", out)
+        self.assertIn("worker-viewer: model=opus (default)  effort=medium (default)", out)
 
     def test_show_lists_readonly_agents_read_only(self):
         out = self._run()
@@ -114,7 +119,7 @@ class TestShowDefaults(ModelsTestCase):
         self._run(apply=True)
         self.assertEqual(sorted(p.name for p in self.agents.iterdir() if p.suffix == ".md"),
                          ["worker-design-verify.md", "worker-design.md", "worker-low.md",
-                          "worker-medium.md", "worker-verify.md"])
+                          "worker-medium.md", "worker-verify.md", "worker-viewer.md"])
 
     def test_show_does_not_write_anything(self):
         self._run()
@@ -242,6 +247,17 @@ class TestApply(ModelsTestCase):
         self.assertEqual(models.FLAG_TO_ROLE["worker_design"], "worker-design")
         self.assertEqual(models.FLAG_TO_ROLE["worker_design_verify"], "worker-design-verify")
 
+    def test_viewer_flags_write_config_and_parse(self):
+        self._run(worker_viewer="sonnet", worker_viewer_effort="low")
+        config = json.loads((self.data / "vault.config.json").read_text(encoding="utf-8"))
+        self.assertEqual(config["models"]["worker-viewer"], {"model": "sonnet", "effort": "low"})
+        import argparse
+        parser = argparse.ArgumentParser()
+        models.register(parser.add_subparsers())
+        ns = parser.parse_args(["models", "--worker-viewer", "opus", "--worker-viewer-effort", "high"])
+        self.assertEqual((ns.worker_viewer, ns.worker_viewer_effort), ("opus", "high"))
+        self.assertEqual(models.FLAG_TO_ROLE["worker_viewer"], "worker-viewer")
+
     def test_apply_writes_worker_design_frontmatter(self):
         self._write_agent_files()
         self._run(worker_design="sonnet", worker_design_effort="low",
@@ -259,6 +275,7 @@ class TestApply(ModelsTestCase):
         out = self._run()
         self.assertIn(f"{self.agents / 'worker-design.md'}: matches", out)
         self.assertIn(f"{self.agents / 'worker-design-verify.md'}: matches", out)
+        self.assertIn(f"{self.agents / 'worker-viewer.md'}: matches", out)
 
     def test_missing_design_agent_file_reported(self):
         self._write_agent_files()
@@ -312,6 +329,7 @@ class TestMaxTurns(ModelsTestCase):
         self.assertEqual(self._turns("worker-verify"), "38")
         self.assertEqual(self._turns("worker-design"), "90")
         self.assertEqual(self._turns("worker-design-verify"), "38")
+        self.assertEqual(self._turns("worker-viewer"), "18")
 
     def test_apply_adds_missing_max_turns(self):
         self._write_agent_files()

@@ -887,7 +887,7 @@ class TestDoctor(unittest.TestCase):
         self.assertIn("WARN vault.config.json uses the old budgets shape", out)
         self.assertIn('{"budgets": {"roles": {"worker-low": 20, "worker-medium": 33, '
                       '"worker-verify": 25, "worker-design": 60, '
-                      '"worker-design-verify": 25}}}', out)
+                      '"worker-design-verify": 25, "worker-viewer": 12}}}', out)
         cfg.write_text(json.dumps({"budgets": {"roles": {"worker-low": 20}}}), encoding="utf-8")
         self.assertNotIn("old budgets shape", self._doctor_with_agents())
 
