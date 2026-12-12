@@ -577,8 +577,10 @@ def clip_lock(out_root: Path, digest: str):
     clip share one folder and one `viewer_out.txt`, so they run one after another.
 
     Yields a dict; the caller sets `state["refused"] = True` when the run ended without doing
-    any work. Then the lock file (and out_root with its missing parents) are removed again if
-    this call created them (the lock file only after it is released and closed)."""
+    any work. Then, on Windows only, the lock file (and out_root with its missing parents) are
+    removed again if this call created them (after it is released and closed). On POSIX the
+    lock file stays: unlinking it would let a waiter lock the deleted inode while a third
+    process locks a fresh file."""
     state = {"refused": False}
     missing = [p for p in (out_root, *out_root.parents) if not p.exists()]
     out_root.mkdir(parents=True, exist_ok=True)
@@ -607,7 +609,7 @@ def clip_lock(out_root: Path, digest: str):
                 msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
             else:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-    if state["refused"] and created:
+    if state["refused"] and created and os.name == "nt":
         try:
             lock_path.unlink()  # fails (kept) on Windows if another process has it open
         except OSError:

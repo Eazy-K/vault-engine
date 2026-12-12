@@ -146,20 +146,38 @@ class TestRefusedRunLeavesNothing(Tmp):
         self.assertEqual(self.run_it(out_root=self.tmp / "repo" / "o"), 2)
         self.assertEqual(self.tree(self.tmp), before)
 
-    def test_refusal_after_lock_removes_lock_and_new_dirs(self):
-        before = self.tree(self.tmp)
+    def late_refusal(self):
         with mock.patch.object(sys.modules["viewer_input"], "prepare", side_effect=ValueError("late refusal")):
             self.assertEqual(self.run_it(), 2)
-        self.assertEqual(self.tree(self.tmp), before)
+
+    def test_refusal_after_lock_removes_lock_and_new_dirs(self):
+        before = self.tree(self.tmp)
+        self.late_refusal()
+        if os.name == "nt":
+            self.assertEqual(self.tree(self.tmp), before)
+        else:  # the lock file stays on POSIX, plus the dirs needed for it
+            locks = list((self.tmp / "new" / "out").glob("clip_*.lock"))
+            self.assertEqual(len(locks), 1)
+            extra = {"new", "new/out", "new/out/" + locks[0].name}
+            self.assertEqual(set(self.tree(self.tmp)), set(before) | extra)
 
     def test_refusal_keeps_preexisting_out_root(self):
         out = self.tmp / "new" / "out"
         out.mkdir(parents=True)
         before = self.tree(self.tmp)
-        with mock.patch.object(sys.modules["viewer_input"], "prepare", side_effect=ValueError("late refusal")):
-            self.assertEqual(self.run_it(), 2)
-        self.assertEqual(self.tree(self.tmp), before)
+        self.late_refusal()
+        if os.name == "nt":
+            self.assertEqual(self.tree(self.tmp), before)
+        else:
+            locks = list(out.glob("clip_*.lock"))
+            self.assertEqual(len(locks), 1)
+            self.assertEqual(set(self.tree(self.tmp)), set(before) | {"new/out/" + locks[0].name})
         self.assertTrue(out.is_dir())
+
+    @unittest.skipIf(os.name == "nt", "POSIX keeps the lock file; Windows removes it")
+    def test_posix_keeps_lock_file_after_late_refusal(self):
+        self.late_refusal()
+        self.assertEqual(len(list((self.tmp / "new" / "out").glob("clip_*.lock"))), 1)
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg not on PATH")
