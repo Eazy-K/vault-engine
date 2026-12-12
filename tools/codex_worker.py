@@ -19,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 import graph as g
+import viewer_input
 
 PROFILES = ("worker-low", "worker-medium")
 DEFAULT_PROFILE = "worker-medium"
@@ -510,9 +511,13 @@ def build_viewer_argv(exe: list[str], clip_dir: str, out_file: str, prompt: str,
             "--json", "-o", out_file, prompt, "-i", clip]
 
 
+AUDIO_LINE_RE = re.compile(r"^Audio: (evaluated|not evaluated \u2014 \S.*)$")
+
+
 def check_viewer_output(text: str) -> list[str]:
     """Problems with a viewer answer (pure); empty when valid: the first line is not PASS/FAIL,
-    the four headings are present, and the last non-empty line starts with `Audio: `."""
+    the four headings each appear exactly once, in order, each with non-empty content, and the
+    last non-empty line is exactly `Audio: evaluated` or `Audio: not evaluated \u2014 <reason>`."""
     def plain(line: str) -> str:
         return line.strip().lstrip("#*_`> ").strip()
     lines = [ln for ln in (text or "").splitlines() if ln.strip()]
@@ -522,11 +527,30 @@ def check_viewer_output(text: str) -> list[str]:
     if re.match(r"^\W*(PASS|FAIL)\b", lines[0], re.I):
         problems.append("the first line is a PASS/FAIL verdict")
     plains = [plain(ln) for ln in lines]
+    last = plains[-1].rstrip("*_` ").strip()
+    if not AUDIO_LINE_RE.match(last):
+        problems.append("the last line must be 'Audio: evaluated' or "
+                        "'Audio: not evaluated \u2014 <reason>'")
+    if sum(p.startswith("Audio:") for p in plains) != 1:
+        problems.append("exactly one 'Audio:' line is required")
+    body = [p for p in plains if not p.startswith("Audio:")]
+    positions = []
     for heading in VIEWER_HEADINGS:
-        if not any(p.startswith(heading) for p in plains):
+        found = [k for k, p in enumerate(body) if p.startswith(heading)]
+        if not found:
             problems.append(f"missing heading: {heading}")
-    if not plains[-1].startswith("Audio: "):
-        problems.append("the last line does not start with 'Audio: '")
+        elif len(found) > 1:
+            problems.append(f"heading appears more than once: {heading}")
+        positions.append(found[0] if found else None)
+    present = [k for k in positions if k is not None]
+    if present != sorted(present):
+        problems.append("the headings are not in order")
+    elif len(present) == len(VIEWER_HEADINGS):
+        for n, heading in enumerate(VIEWER_HEADINGS):
+            end = positions[n + 1] if n + 1 < len(positions) else len(body)
+            content = " ".join([body[positions[n]][len(heading):], *body[positions[n] + 1:end]])
+            if not re.search(r"\w", content):  # empty, or only separators such as `---`
+                problems.append(f"empty section: {heading}")
     return problems
 
 
@@ -549,10 +573,12 @@ def exec_viewer(argv: list[str], timeout: int) -> tuple[int | None, str, str, bo
     return proc.returncode, so.decode("utf-8", "replace"), se.decode("utf-8", "replace"), False
 
 
+clip_lock = viewer_input.clip_lock  # one lock for every writer of clip_<digest>
+
+
 def run_viewer(args) -> int:
     """Blind-viewer flow. Returns the exit code: 0 ok, 2 bad input, 3 codex/version failure,
     4 invalid viewer output. Never retries and never switches model."""
-    import viewer_input
     prof = load_profile(args.profile)
     if not prof["model"] or not prof["effort"]:
         raise WorkerError(f"profile {args.profile} has no model / model_reasoning_effort")
@@ -567,19 +593,37 @@ def run_viewer(args) -> int:
         print(f"viewer: {err}", file=sys.stderr)
         return 3
     try:
+        digest = viewer_input.clip_digest(Path(args.clip))
+    except (ValueError, OSError) as exc:
+        print(f"viewer: {exc}", file=sys.stderr)
+        return 2
+    try:  # refuse before anything is created: no out_root, no lock file for a bad run
+        viewer_input.check_target(Path(args.clip), Path(args.out_root), args.forbid, "video")
+    except (ValueError, OSError) as exc:
+        print(f"viewer: {exc}", file=sys.stderr)
+        return 2
+    with clip_lock(Path(args.out_root).resolve(), digest) as state:
+        rc = _run_viewer_locked(args, viewer_input, prof, exe, digest)
+        state["refused"] = rc == 2
+        return rc
+
+
+def _run_viewer_locked(args, viewer_input, prof, exe, digest) -> int:
+    """From input preparation to the validated reply, under the per-clip lock."""
+    try:
         prep = viewer_input.prepare(Path(args.clip), Path(args.out_root), args.brief, args.lang,
-                                    args.forbid, mode="video")
+                                    args.forbid, mode="video", locked_digest=digest)
     except (ValueError, OSError) as exc:
         print(f"viewer: {exc}", file=sys.stderr)
         return 2
     out_file = prep["dir"] / VIEWER_OUT_NAME
-    if out_file.exists():
-        out_file.unlink()
     argv = build_viewer_argv(exe, str(prep["dir"]), str(out_file), prep["prompt"], str(prep["clip"]),
                              prof["model"], prof["effort"], prof["instructions"])
-    if args.dry_run:
+    if args.dry_run:  # runs nothing and leaves an existing report alone
         print(" ".join(f'"{a}"' if " " in a or "\n" in a else a for a in argv))
         return 0
+    if out_file.exists():
+        out_file.unlink()
     rc, stdout, stderr, timed_out = exec_viewer(argv, args.timeout)
     events = parse_events(stdout)
     log_codex_exec(prep["dir"], events, None if timed_out else rc, args.profile)

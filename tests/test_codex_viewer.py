@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import sys
 import tempfile
+import time
 try:
     import tomllib
 except ImportError:  # Python 3.10
@@ -161,7 +162,137 @@ class TestOutputChecker(unittest.TestCase):
         self.assertTrue(any("Audio" in p for p in chk(GOOD + "trailing words\n")))
 
 
+class TestOutputCheckerStrict(unittest.TestCase):
+    def test_reverse_empty_headings_and_audio_banana_invalid(self):
+        chk = codex_worker.check_viewer_output
+        rev = "\n".join(reversed(codex_worker.VIEWER_HEADINGS)) + "\nAudio: banana\n"
+        self.assertTrue(chk(rev))
+        empty = "\n".join(codex_worker.VIEWER_HEADINGS) + "\nAudio: evaluated\n"
+        self.assertTrue(any("empty section" in p for p in chk(empty)))
+
+    def test_order_duplicates_and_audio_variants(self):
+        chk = codex_worker.check_viewer_output
+        swapped = GOOD.replace("1. What happened\nA dog runs.\n2. What I felt\nCalm.",
+                               "2. What I felt\nCalm.\n1. What happened\nA dog runs.")
+        self.assertTrue(chk(swapped))
+        self.assertTrue(chk(GOOD.replace("Audio: evaluated", "1. What happened\nAgain.\nAudio: evaluated")))
+        self.assertTrue(chk(GOOD.replace("Audio: evaluated", "Audio: banana")))
+        self.assertTrue(chk(GOOD.replace("Audio: evaluated", "Audio: not evaluated")))
+        self.assertTrue(chk(GOOD.replace("Audio: evaluated", "Audio: not evaluated \u2014 ")))
+        self.assertTrue(chk(GOOD.replace("Audio: evaluated", "Audio: evaluated, mostly")))
+
+
+class TestOutputCheckerSections(unittest.TestCase):
+    H = codex_worker.VIEWER_HEADINGS
+
+    def chk(self, text):
+        return codex_worker.check_viewer_output(text)
+
+    def test_contradictory_audio_lines_and_empty_last_section_rejected(self):
+        t = ("1. What happened\nA.\n2. What I felt\nB.\n3. What I expected next\nC.\n"
+             "4. Distraction\nAudio: not evaluated \u2014 sessiz\nAudio: evaluated\n")
+        self.assertTrue(self.chk(t))
+        self.assertTrue(any("empty section" in p for p in self.chk(t)))
+        self.assertTrue(any("exactly one" in p for p in self.chk(t)))
+
+    def test_first_three_filled_last_empty_rejected(self):
+        t = ("1. What happened\nA.\n2. What I felt\nB.\n3. What I expected next\nC.\n"
+             "4. Distraction\nAudio: evaluated\n")
+        self.assertTrue(self.chk(t))
+
+    def test_separator_only_section_rejected(self):
+        self.assertTrue(self.chk(GOOD.replace("None.", "---")))
+        self.assertTrue(self.chk(GOOD.replace("Calm.", "---\n * \n")))
+
+    def test_audio_must_be_single_and_last(self):
+        self.assertTrue(self.chk(GOOD.replace("A dog runs.", "Audio: evaluated")))
+        self.assertTrue(self.chk(GOOD + "Audio: evaluated\n"))
+
+    def test_valid_tr_en_still_pass(self):
+        tr = ("1. What happened\nBir k\u00f6pek.\n2. What I felt\nSakin.\n3. What I expected next\nKesme.\n"
+              "4. Distraction\nYok.\nAudio: not evaluated \u2014 ses yok\n")
+        self.assertEqual(self.chk(tr), [])
+        self.assertEqual(self.chk(GOOD), [])
+
+
+class TestStrictFlow(ViewerBase):
+    def test_valid_tr_and_en_exit_0_invalid_exit_4(self):
+        tr = ("1. What happened\nBir k\u00f6pek ko\u015fuyor.\n2. What I felt\nSakin.\n"
+              "3. What I expected next\nKesme.\n4. Distraction\nYok.\n"
+              "Audio: not evaluated \u2014 ses yok\n")
+        self.assertEqual(self.run_flow(result=(0, tr))[0], 0)
+        self.assertEqual(self.run_flow(result=(0, GOOD))[0], 0)
+        bad = "\n".join(reversed(codex_worker.VIEWER_HEADINGS)) + "\nAudio: banana\n"
+        self.assertEqual(self.run_flow(result=(0, bad))[0], 4)
+        contradictory = ("1. What happened\nA.\n2. What I felt\nB.\n3. What I expected next\nC.\n"
+                         "4. Distraction\nAudio: not evaluated \u2014 sessiz\nAudio: evaluated\n")
+        self.assertEqual(self.run_flow(result=(0, contradictory))[0], 4)
+        self.assertEqual(self.run_flow(result=(0, GOOD.replace("None.", "---")))[0], 4)
+
+
 class TestFlow(ViewerBase):
+    def test_parallel_runs_for_same_clip_get_their_own_result(self):
+        import threading
+        results, active, peak, lock = {}, [0], [0], threading.Lock()
+
+        def fake_exec(argv, timeout):
+            with lock:
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+            time.sleep(0.15)
+            lang_marker = "TR" if "Klibi" in argv[argv.index("-o") + 2] else "EN"
+            body = GOOD.replace("A dog runs.", f"answer {lang_marker}")
+            Path(argv[argv.index("-o") + 1]).write_text(body, encoding="utf-8")
+            with lock:
+                active[0] -= 1
+            return 0, "", "", False
+
+        outs = {}
+
+        def fake_print(*a, **kw):
+            outs[threading.current_thread().name] = outs.get(threading.current_thread().name, "") \
+                + " ".join(str(x) for x in a)
+
+        def worker(lang):
+            results[lang] = codex_worker.run_viewer(self.args(lang=lang))
+
+        with mock.patch.object(codex_worker, "codex_exe", return_value=["codex"]), \
+             mock.patch.object(codex_worker, "codex_version_text", return_value="codex-cli 0.177.3"), \
+             mock.patch.object(codex_worker, "exec_viewer", side_effect=fake_exec), \
+             mock.patch.object(codex_worker, "log_codex_exec"), \
+             mock.patch("builtins.print", side_effect=fake_print):
+            threads = [threading.Thread(target=worker, args=(lg,), name=lg) for lg in ("tr", "en")]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(results, {"tr": 0, "en": 0})
+        self.assertEqual(peak[0], 1)  # serialized per clip
+        self.assertIn("answer TR", outs["tr"])
+        self.assertNotIn("answer EN", outs["tr"])
+        self.assertIn("answer EN", outs["en"])
+        self.assertNotIn("answer TR", outs["en"])
+
+    def test_dry_run_keeps_existing_report(self):
+        d = viewer_input.prepare(self.clip, self.tmp / "out", mode="video")["dir"]
+        report = d / codex_worker.VIEWER_OUT_NAME
+        report.write_text("old report", encoding="utf-8")
+        rc, ex = self.run_flow(dry_run=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(report.read_text(encoding="utf-8"), "old report")
+
+    def test_opposing_briefs_leave_neutral_input_identical(self):
+        d = None
+        snaps = []
+        for brief in (HEROIC, BLEAK):
+            self.run_flow(brief=brief)
+            d = next(p for p in (self.tmp / "out").glob("clip_*") if p.is_dir())
+            snaps.append({p.name: p.read_bytes() for p in d.iterdir()
+                          if p.name != codex_worker.VIEWER_OUT_NAME})
+        self.assertEqual(snaps[0], snaps[1])
+        self.assertNotIn(b"heroic", snaps[0]["prompt.txt"])
+
+
     def test_failure_exits_nonzero_without_second_call(self):
         rc, ex = self.run_flow(result=(1, None))
         self.assertEqual(rc, 3)

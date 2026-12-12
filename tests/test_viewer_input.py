@@ -141,6 +141,39 @@ class TestNeutralDir(ViewerCase):
         self.assertFalse((d / "clip.mp4").exists())
         self.assertTrue((d / "frames").is_dir())
 
+    def test_refeeding_produced_clip_preserves_input(self):
+        first = self.prep(mode="video")
+        produced = first["clip"]
+        before = produced.read_bytes()
+        again = vi.prepare(produced, self.out, mode="video")
+        self.assertEqual(again["clip"], produced)
+        self.assertEqual(produced.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in again["dir"].iterdir()), ["clip.mp4", "prompt.txt"])
+
+    def test_refeeding_produced_clip_in_frames_mode_refused_untouched(self):
+        produced = self.prep(mode="video")["clip"]
+        before = produced.read_bytes()
+        with self.assertRaises(ValueError):
+            vi.prepare(produced, self.out, extract=_fake_extract)
+        self.assertEqual(produced.read_bytes(), before)
+
+    def test_zero_frames_never_succeeds(self):
+        with self.assertRaises(ValueError):
+            self.prep(extract=lambda d, c: (0, False))
+
+    def test_intro_depends_on_audio(self):
+        for lang, silent_word, audio_word in (("en", "no sound", "audio file"),
+                                              ("tr", "sesi yok", "ses dosyası")):
+            with_audio = self.prep(lang=lang)["prompt"]
+            silent = self.prep(lang=lang, extract=lambda d, c: (2, False))["prompt"]
+            self.assertNotIn(silent_word, with_audio)
+            self.assertIn(audio_word, with_audio.split("\n\n")[0])
+            self.assertIn(silent_word, silent.split("\n\n")[0])
+            self.assertNotIn(audio_word + " ve", silent.split("\n\n")[0])
+            self.assertNotIn("and an audio file", silent)
+            self.assertNotIn("with sound", silent)
+            self.assertNotIn("sesli", silent)
+
     def test_unknown_mode_refused(self):
         with self.assertRaises(ValueError):
             self.prep(mode="audio")
@@ -195,6 +228,16 @@ class TestFfmpegIntegration(ViewerCase):
         self.assertEqual(res["seconds"], 3)
         self.assertTrue((res["dir"] / "audio.wav").is_file())
         self.assertEqual(res["audio"], res["dir"] / "audio.wav")
+
+    def test_short_clip_gives_first_frame(self):
+        clip = self.clipdir / "short.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "testsrc=duration=0.4:size=320x240:rate=10", "-pix_fmt", "yuv420p",
+                        str(clip)], check=True)
+        res = vi.prepare(clip, self.out)
+        self.assertGreaterEqual(res["seconds"], 1)
+        self.assertTrue((res["frames_dir"] / "t0000.png").is_file())
+        self.assertIsNone(res["audio"])
 
 
 class TestViewerAgentFile(unittest.TestCase):

@@ -34,6 +34,10 @@ import sys
 from datetime import datetime
 
 
+# Roles without write permissions: their warnings must not mention commits or files.
+READ_ONLY_ROLES = frozenset({"worker-viewer"})
+
+
 class _FallbackBudgets:
     """Used if tools/budgets.py can't be imported; same numbers as the module."""
     ROLES = {"worker-low": 20, "worker-medium": 60, "worker-verify": 25,
@@ -179,18 +183,21 @@ def decide(payload: dict) -> dict | None:
     if ratio >= 1.0:
         if data_dir and _first_time(data_dir, agent_id, ".block"):
             _log_block(data_dir, payload, agent_type, agent_id, max_turns, turns, tokens)
+        where = ("" if agent_type in READ_ONLY_ROLES
+                 else ", where the WIP is (branch/commit/files)")
         reason = (f"budget-guard: {agent_type} turn cap {max_turns} exceeded ({usage}). Stop working "
                   "now and deliver a short blocked report via SubagentHandback: status "
-                  "BLOCKED, what is done, what remains, where the WIP is (branch/commit/"
-                  "files). Do not call other tools.")
+                  f"BLOCKED, what is done, what remains{where}. Do not call other tools.")
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                        "permissionDecision": "deny",
                                        "permissionDecisionReason": reason}}
     if ratio >= 0.8:
         if not _first_time(data_dir, agent_id):
             return None
+        step = ("deliver your report" if agent_type in READ_ONLY_ROLES
+                else "commit your WIP and deliver your report")
         msg = (f"budget-guard: {agent_type} turn cap {max_turns} is at >=80% ({usage}). Wrap up soon: "
-               "commit your WIP and deliver your report via SubagentHandback before the "
+               f"{step} via SubagentHandback before the "
                "limit; past 100% tool calls are denied.")
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                        "additionalContext": msg}}
