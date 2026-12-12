@@ -612,7 +612,7 @@ def clip_lock(out_root: Path, digest: str):
             lock_path.unlink()  # fails (kept) on Windows if another process has it open
         except OSError:
             return
-        for d in reversed(missing):  # deepest first; only dirs this call created, only if empty
+        for d in missing:  # deepest first (out_root, then its parents); only dirs this call created, only if empty
             try:
                 d.rmdir()
             except OSError:
