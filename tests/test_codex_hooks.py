@@ -225,11 +225,14 @@ class TestInstall(unittest.TestCase):
         self.agents.mkdir(parents=True)
         self.assertEqual(codex_hooks.refreshable_workers(self.agents), [])
         shipped = sorted(codex_hooks.AGENTS_DIR.glob("worker-*.toml"))
-        (self.agents / shipped[0].name).write_bytes(shipped[0].read_bytes())
-        (self.agents / shipped[1].name).write_text("# my own edit\n", encoding="utf-8")
+        custom = codex_hooks.AGENTS_DIR / "worker-medium.toml"
+        for src in shipped:
+            if src != custom:
+                (self.agents / src.name).write_bytes(src.read_bytes())
+        (self.agents / custom.name).write_text("# my own edit\n", encoding="utf-8")
         self.assertEqual(codex_hooks.refreshable_workers(self.agents), [])  # custom kept
-        (self.agents / shipped[1].name).unlink()
-        self.assertEqual(codex_hooks.refreshable_workers(self.agents), [shipped[1].name])
+        (self.agents / custom.name).unlink()
+        self.assertEqual(codex_hooks.refreshable_workers(self.agents), [custom.name])
 
     def test_agents_only_leaves_hooks_alone(self):
         out = io.StringIO()

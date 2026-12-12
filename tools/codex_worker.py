@@ -196,14 +196,19 @@ def resolve_shim(shim: str, which=None) -> list[str]:
     return [node, str(entry)]
 
 
+def codex_exe(codex: str) -> list[str]:
+    """The command prefix that runs `codex` (a .py file runs with the current Python; an npm
+    `.cmd` shim on Windows is resolved to node + its entry script)."""
+    if codex.lower().endswith(".py"):
+        return [sys.executable, codex]
+    found = shutil.which(codex) or codex
+    # cmd.exe would run a .cmd shim and treat > & | % in the arguments as shell syntax
+    return resolve_shim(found) if os.name == "nt" and is_cmd_shim(found) else [found]
+
+
 def codex_argv(codex: str, worktree: str, last: str, trim: str, model: str, effort: str,
                instructions: str = "") -> list[str]:
-    if codex.lower().endswith(".py"):
-        exe = [sys.executable, codex]
-    else:
-        found = shutil.which(codex) or codex
-        # cmd.exe would run a .cmd shim and treat > & | % in the arguments as shell syntax
-        exe = resolve_shim(found) if os.name == "nt" and is_cmd_shim(found) else [found]
+    exe = codex_exe(codex)
     return [*exe, "exec", "-C", worktree, "-s", "workspace-write", "--json", "-o", last,
             *trim_flags(trim), "-c", "developer_instructions=" + json.dumps(instructions),
             "-m", model, "-c", f'model_reasoning_effort="{effort}"', "-"]
@@ -457,6 +462,181 @@ def cmd_codex_worker(args) -> None:
     sys.exit(report["exit"])
 
 
+# ---------------------------------------------------------------------------------------------
+# Blind viewer: `codex_worker.py viewer --clip X` (no task file, worktree, commit or diff)
+# ---------------------------------------------------------------------------------------------
+VIEWER_PROFILE = "worker-viewer"
+MIN_VIEWER_VERSION = (0, 177, 0)  # 0.167.0 rejected the model and dropped the audio
+VIEWER_TIMEOUT = 900
+VIEWER_OUT_NAME = "viewer_out.txt"
+VIEWER_HEADINGS = ("1. What happened", "2. What I felt", "3. What I expected next", "4. Distraction")
+# Measured with codex-cli 0.177.3 (docs/agent-setup.md): these keep auth and the video tool (an
+# app connector, so `apps` stays on) but drop user hooks, ~/.codex/config.toml, execpolicy rules,
+# session files and the shell / goal / image / plugin / memory tools. `exec` (code mode),
+# apply_patch, web and the sub-agent tools are NOT removed by any flag found; the profile's rules
+# and the read-only sandbox are the remaining guard.
+VIEWER_ISOLATION = ("--ignore-user-config", "--ignore-rules", "--ephemeral")
+VIEWER_DISABLED_FEATURES = ("hooks", "shell_tool", "unified_exec", "multi_agent", "goals",
+                            "image_generation", "plugins", "memories", "tool_suggest", "sleep_tool")
+
+
+def parse_codex_version(text: str) -> tuple[int, int, int] | None:
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", text or "")
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
+
+
+def viewer_version_error(version_text: str) -> str | None:
+    """None when the version is new enough for the viewer, else the reason."""
+    ver = parse_codex_version(version_text)
+    need = ".".join(map(str, MIN_VIEWER_VERSION))
+    if ver is None:
+        return f"cannot read the codex version from {version_text.strip()!r}; the viewer needs codex-cli >= {need}"
+    if ver < MIN_VIEWER_VERSION:
+        return (f"codex-cli {'.'.join(map(str, ver))} is too old: the viewer needs >= {need} "
+                "(older versions reject the model and drop the audio)")
+    return None
+
+
+def build_viewer_argv(exe: list[str], clip_dir: str, out_file: str, prompt: str, clip: str,
+                      model: str, effort: str, instructions: str = "") -> list[str]:
+    """The full `codex exec` command of the viewer (pure). The prompt MUST precede `-i`: `-i`
+    takes several values and would swallow a later positional prompt. Nothing in it depends on
+    anything but the arguments, so two runs for the same clip are byte-identical."""
+    return [*exe, "exec", "--cd", clip_dir, "--skip-git-repo-check", "--sandbox", "read-only",
+            *VIEWER_ISOLATION,
+            *[a for f in VIEWER_DISABLED_FEATURES for a in ("--disable", f)],
+            "-m", model, "-c", f"model_reasoning_effort={effort}",
+            "-c", "developer_instructions=" + json.dumps(instructions),
+            "--json", "-o", out_file, prompt, "-i", clip]
+
+
+def check_viewer_output(text: str) -> list[str]:
+    """Problems with a viewer answer (pure); empty when valid: the first line is not PASS/FAIL,
+    the four headings are present, and the last non-empty line starts with `Audio: `."""
+    def plain(line: str) -> str:
+        return line.strip().lstrip("#*_`> ").strip()
+    lines = [ln for ln in (text or "").splitlines() if ln.strip()]
+    if not lines:
+        return ["empty answer"]
+    problems = []
+    if re.match(r"^\W*(PASS|FAIL)\b", lines[0], re.I):
+        problems.append("the first line is a PASS/FAIL verdict")
+    plains = [plain(ln) for ln in lines]
+    for heading in VIEWER_HEADINGS:
+        if not any(p.startswith(heading) for p in plains):
+            problems.append(f"missing heading: {heading}")
+    if not plains[-1].startswith("Audio: "):
+        problems.append("the last line does not start with 'Audio: '")
+    return problems
+
+
+def codex_version_text(exe: list[str]) -> str:
+    cp = subprocess.run([*exe, "--version"], capture_output=True, text=True, encoding="utf-8",
+                        errors="replace", stdin=subprocess.DEVNULL, timeout=60)
+    return (cp.stdout + cp.stderr).strip()
+
+
+def exec_viewer(argv: list[str], timeout: int) -> tuple[int | None, str, str, bool]:
+    """Run codex with stdin closed; (exit code, stdout, stderr, timed_out)."""
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE)
+    try:
+        so, se = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill(proc)
+        so, se = proc.communicate()
+        return None, so.decode("utf-8", "replace"), se.decode("utf-8", "replace"), True
+    return proc.returncode, so.decode("utf-8", "replace"), se.decode("utf-8", "replace"), False
+
+
+def run_viewer(args) -> int:
+    """Blind-viewer flow. Returns the exit code: 0 ok, 2 bad input, 3 codex/version failure,
+    4 invalid viewer output. Never retries and never switches model."""
+    import viewer_input
+    prof = load_profile(args.profile)
+    if not prof["model"] or not prof["effort"]:
+        raise WorkerError(f"profile {args.profile} has no model / model_reasoning_effort")
+    exe = codex_exe(args.codex)
+    try:
+        vtext = codex_version_text(exe)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"viewer: cannot run {args.codex} --version: {exc}", file=sys.stderr)
+        return 3
+    err = viewer_version_error(vtext)
+    if err:
+        print(f"viewer: {err}", file=sys.stderr)
+        return 3
+    try:
+        prep = viewer_input.prepare(Path(args.clip), Path(args.out_root), args.brief, args.lang,
+                                    args.forbid, mode="video")
+    except (ValueError, OSError) as exc:
+        print(f"viewer: {exc}", file=sys.stderr)
+        return 2
+    out_file = prep["dir"] / VIEWER_OUT_NAME
+    if out_file.exists():
+        out_file.unlink()
+    argv = build_viewer_argv(exe, str(prep["dir"]), str(out_file), prep["prompt"], str(prep["clip"]),
+                             prof["model"], prof["effort"], prof["instructions"])
+    if args.dry_run:
+        print(" ".join(f'"{a}"' if " " in a or "\n" in a else a for a in argv))
+        return 0
+    rc, stdout, stderr, timed_out = exec_viewer(argv, args.timeout)
+    events = parse_events(stdout)
+    log_codex_exec(prep["dir"], events, None if timed_out else rc, args.profile)
+    usage = (f"tokens: in {events['input']}, cached {events['cached']}, out {events['output']}, "
+             f"reasoning {events['reasoning']}" if events["turns"] else "tokens: UNKNOWN")
+    if timed_out:
+        print(f"viewer: FAILED: codex timed out after {args.timeout} s ({usage})", file=sys.stderr)
+        return 3
+    if rc != 0:
+        tail = " | ".join(ln.strip() for ln in stderr.splitlines() if ln.strip())[-400:]
+        print(f"viewer: FAILED: codex exited with code {rc}: {tail} ({usage})", file=sys.stderr)
+        return 3
+    text = out_file.read_text(encoding="utf-8", errors="replace") if out_file.is_file() else ""
+    problems = check_viewer_output(text)
+    if problems:
+        print("viewer: invalid viewer output: " + "; ".join(problems) + f" ({usage})", file=sys.stderr)
+        if text.strip():
+            print("--- raw answer ---\n" + text.strip(), file=sys.stderr)
+        return 4
+    print(text.strip() + "\n")
+    print(f"viewer: {prof['model']} ({prof['effort']}); {usage}; out {out_file}")
+    return 0
+
+
+def register_viewer(sub) -> None:
+    p = sub.add_parser("viewer", help="blind viewer: one clip with sound through Codex, four free-form answers")
+    p.add_argument("--clip", required=True, type=Path)
+    p.add_argument("--lang", choices=("tr", "en"), default="tr",
+                   help="answer language (default tr); headings and the Audio: line stay fixed")
+    p.add_argument("--brief", default=None, help="accepted and ignored (the viewer is never primed)")
+    p.add_argument("--out-root", type=Path, default=Path(tempfile.gettempdir()) / "viewer-input")
+    p.add_argument("--forbid", nargs="*", default=[], metavar="TOKEN",
+                   help="refuse if the working path contains any of these tokens")
+    p.add_argument("--profile", choices=(VIEWER_PROFILE,), default=VIEWER_PROFILE)
+    p.add_argument("--timeout", type=int, default=VIEWER_TIMEOUT, help=f"seconds (default {VIEWER_TIMEOUT})")
+    p.add_argument("--codex", default=os.environ.get("VAULT_CODEX_BIN", "codex"),
+                   help="codex executable (env VAULT_CODEX_BIN)")
+    p.add_argument("--dry-run", action="store_true", help="prepare the input, print the command, run nothing")
+    p.set_defaults(func=cmd_viewer)
+
+
+def cmd_viewer(args) -> None:
+    try:
+        sys.exit(run_viewer(args))
+    except WorkerError as exc:
+        print(f"viewer: {exc}", file=sys.stderr)
+        sys.exit(2)
+
+
+def main(argv=None) -> None:
+    import argparse
+    ap = argparse.ArgumentParser(description="Codex helpers (blind viewer).")
+    register_viewer(ap.add_subparsers(dest="command", required=True))
+    args = ap.parse_args(argv)
+    args.func(args)
+
+
 def register(sub) -> None:
     p = sub.add_parser("codex-worker", help="run one task through Codex (codex exec) inside a git "
                                             "worktree and report from git (codex-worker skill)")
@@ -485,3 +665,7 @@ def register(sub) -> None:
     p.add_argument("--codex", default=os.environ.get("VAULT_CODEX_BIN", "codex"),
                    help="codex executable (a .py file runs with the current Python; env VAULT_CODEX_BIN)")
     p.set_defaults(func=cmd_codex_worker)
+
+
+if __name__ == "__main__":
+    main()
