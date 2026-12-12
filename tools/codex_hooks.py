@@ -2,7 +2,8 @@
 
 The adapter owns only the Codex-specific hooks.json and worker TOMLs. The Codex
 home is $CODEX_HOME (default ~/.codex), as in user_config. It never edits
-config.toml, and customized worker files are kept. Optional path arguments
+config.toml (except removing the probe's own trust entries after --probe-deny),
+and customized worker files are kept. Optional path arguments
 exist so tests can use temporary directories without touching a real Codex home.
 """
 from __future__ import annotations
@@ -542,13 +543,83 @@ def ack_deny(executable: str | None = None, data: Path | None = None) -> str:
     return "acknowledged"
 
 
-def _supports_bypass_flag(executable: str) -> bool:
+def _supports_flag(executable: str, flag: str) -> bool:
     try:
         out = subprocess.run([executable, "exec", "--help"], capture_output=True, text=True,
                              encoding="utf-8", timeout=30)
     except (OSError, subprocess.SubprocessError):
         return False
-    return out.returncode == 0 and BYPASS_FLAG in f"{out.stdout or ''}{out.stderr or ''}"
+    return out.returncode == 0 and flag in f"{out.stdout or ''}{out.stderr or ''}"
+
+
+def _supports_bypass_flag(executable: str) -> bool:
+    return _supports_flag(executable, BYPASS_FLAG)
+
+
+PROBE_DIR_MARKER = "vault-engine-probe-"
+_PROJECT_HEADER = re.compile(
+    r"""^\s*\[\s*projects\s*\.\s*(?:'([^']*)'|"((?:[^"\\]|\\.)*)")\s*\]\s*(?:#.*)?$""")
+
+
+def _norm_path(value: str) -> str:
+    value = value.replace("\\\\?\\", "").replace("/", "\\")
+    return value.rstrip("\\").lower()
+
+
+def remove_probe_trust(config_path: Path, probe_dirs: tuple[str, ...] = ()) -> list[str]:
+    """Drop `[projects.'<dir>']` tables that `codex exec --trust` left in config.toml for
+    this probe's dirs (any spelling) or any stale `vault-engine-probe-*` dir. Only those
+    tables (header + key lines) are removed; every other byte is kept. Returns the removed
+    paths; a missing/unreadable config is a no-op."""
+    try:
+        raw = config_path.read_bytes()
+        text = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    wanted = {_norm_path(d) for d in probe_dirs if d}
+    lines = re.split(r"(?<=\n)", text)
+    if lines and lines[-1] == "":
+        lines.pop()
+
+    def header_path(line: str) -> str | None:
+        m = _PROJECT_HEADER.match(line.rstrip("\r\n"))
+        if not m:
+            return None
+        if m.group(1) is not None:
+            return m.group(1)
+        return re.sub(r"\\(.)", r"\1", m.group(2))
+
+    out: list[str] = []
+    removed: list[str] = []
+    i = 0
+    while i < len(lines):
+        path = header_path(lines[i])
+        if path is None or not (PROBE_DIR_MARKER in path or _norm_path(path) in wanted):
+            out.append(lines[i])
+            i += 1
+            continue
+        removed.append(path)
+        j = i + 1
+        end = j
+        while j < len(lines) and not lines[j].lstrip().startswith("["):
+            stripped = lines[j].strip()
+            if stripped and not stripped.startswith("#"):
+                end = j + 1
+            elif not stripped and end == j:
+                end = j + 1  # blank lines directly after the table's keys
+            elif stripped.startswith("#"):
+                break
+            j += 1
+        i = end
+    if removed:
+        tmp = config_path.with_name(config_path.name + ".probe-tmp")
+        try:
+            tmp.write_bytes("".join(out).encode("utf-8"))
+            tmp.replace(config_path)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            return []
+    return removed
 
 
 def _tail(*chunks: str | None, lines: int = 5, width: int = 200) -> list[str]:
@@ -574,32 +645,49 @@ def probe_deny(executable: str | None = None, data: Path | None = None,
         if version and record_tested_version(version, data, "inconclusive"):
             print(f"  recorded {TESTED_KEY} and {RESULT_KEY}=inconclusive in machine.json")
         return "inconclusive"
-    proc = None
-    with tempfile.TemporaryDirectory(prefix="vault-engine-probe-") as tmp:
-        work = Path(tmp)
-        (work / ".codex").mkdir()
-        hook = work / "probe-hook.py"
-        hook.write_text(PROBE_HOOK, encoding="utf-8", newline="\n")
-        hooks = {"hooks": {"PreToolUse": [{
-            "matcher": PROBE_MATCHER,
-            "hooks": [{"type": "command", "command": _command(hook)}]}]}}
-        (work / ".codex" / "hooks.json").write_text(json.dumps(hooks, indent=2) + "\n",
-                                                    encoding="utf-8", newline="\n")
+    trust = _supports_flag(executable, "--trust")
+    with tempfile.TemporaryDirectory(prefix=PROBE_DIR_MARKER) as tmp:
+        work = Path(tmp).resolve()  # long path: the 8.3 form is denied by the sandbox
         try:
-            subprocess.run(["git", "init", "-q"], cwd=work, capture_output=True, timeout=60)
-            proc = subprocess.run(
-                [executable, "exec", BYPASS_FLAG, "--sandbox", "workspace-write", PROBE_PROMPT],
-                cwd=work, capture_output=True, text=True, encoding="utf-8", timeout=timeout)
-        except subprocess.TimeoutExpired:
-            print(f"codex-hooks --probe-deny: timed out after {timeout}s; nothing recorded")
-            return "inconclusive"
-        except (OSError, subprocess.SubprocessError) as exc:
-            print(f"codex-hooks --probe-deny: could not run ({exc}); nothing recorded")
-            return "inconclusive"
-        log = work / "fired.log"
-        fired = log.exists()
-        names = log.read_text(encoding="utf-8", errors="replace").strip() if fired else ""
-        blocked = not (work / "probe.txt").exists()
+            return _probe_in(work, tmp, executable, version, trust, data, timeout)
+        finally:
+            _cleanup_trust(work, tmp)
+
+
+def _cleanup_trust(work: Path, tmp: str) -> None:
+    removed = remove_probe_trust(codex_home() / "config.toml", (str(work), tmp))
+    if removed:
+        print(f"  removed {len(removed)} probe trust entr{'y' if len(removed) == 1 else 'ies'} "
+              f"from {codex_home() / 'config.toml'}: {', '.join(removed)}")
+
+
+def _probe_in(work: Path, tmp: str, executable: str, version: str | None, trust: bool,
+              data: Path | None, timeout: int) -> str:
+    proc = None
+    (work / ".codex").mkdir()
+    hook = work / "probe-hook.py"
+    hook.write_text(PROBE_HOOK, encoding="utf-8", newline="\n")
+    hooks = {"hooks": {"PreToolUse": [{
+        "matcher": PROBE_MATCHER,
+        "hooks": [{"type": "command", "command": _command(hook)}]}]}}
+    (work / ".codex" / "hooks.json").write_text(json.dumps(hooks, indent=2) + "\n",
+                                                encoding="utf-8", newline="\n")
+    try:
+        subprocess.run(["git", "init", "-q"], cwd=work, capture_output=True, timeout=60)
+        proc = subprocess.run(
+            [executable, "exec", *(["--trust"] if trust else []), BYPASS_FLAG,
+             "--sandbox", "workspace-write", PROBE_PROMPT],
+            cwd=work, capture_output=True, text=True, encoding="utf-8", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print(f"codex-hooks --probe-deny: timed out after {timeout}s; nothing recorded")
+        return "inconclusive"
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"codex-hooks --probe-deny: could not run ({exc}); nothing recorded")
+        return "inconclusive"
+    log = work / "fired.log"
+    fired = log.exists()
+    names = log.read_text(encoding="utf-8", errors="replace").strip() if fired else ""
+    blocked = not (work / "probe.txt").exists()
     if fired and blocked:
         result, text = "enforced", f"hook fired (tool: {names or 'unknown'}) and the write was blocked"
     elif fired:
