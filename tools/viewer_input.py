@@ -120,6 +120,14 @@ def ffmpeg_extract(clip_copy: Path, frames_dir: Path, audio_path: Path) -> tuple
     return seconds, has_audio
 
 
+def clip_digest(clip: Path) -> str:
+    """Short content hash that names the clip's working folder (`clip_<digest>`)."""
+    clip = Path(clip).resolve()
+    if not clip.is_file():
+        raise ValueError(f"clip not found: {clip}")
+    return hashlib.sha256(clip.read_bytes()).hexdigest()[:8]
+
+
 def prepare(clip: Path, out_root: Path, creative_brief: str | None = None, lang: str = DEFAULT_LANG,
             forbid: Iterable[str] = (), extract: Callable | None = None, mode: str = "frames") -> dict:
     """Build the viewer input for `clip` under `out_root`.
@@ -143,7 +151,7 @@ def prepare(clip: Path, out_root: Path, creative_brief: str | None = None, lang:
     out_root = Path(out_root).resolve()
     if _is_inside(out_root, clip.parent):
         raise ValueError(f"out-root {out_root} is the clip's own folder or inside it")
-    digest = hashlib.sha256(clip.read_bytes()).hexdigest()[:8]
+    digest = clip_digest(clip)
     target = (out_root / f"clip_{digest}").resolve()
     if _in_git_tree(target):
         raise ValueError(f"{target} is inside a git work tree; pick another --out-root")
