@@ -32,6 +32,7 @@ DEFAULT_LANG = "tr"
 _TEXT = {
     "en": {
         "intro": "Watch this clip from start to finish, with sound. You get it as frames and an audio file.",
+        "intro_silent": "Watch this clip from start to finish. It has no sound; you get it as frames only.",
         "video_intro": "Watch this clip from start to finish, with sound. You get it as a video file "
                        "(attached to this message): {clip}\nOpen nothing else.",
         "frames": "Frames folder: {frames_dir}\nThere are {count} frames, one per second ({seconds} s in total). "
@@ -47,6 +48,7 @@ _TEXT = {
     },
     "tr": {
         "intro": "Klibi baştan sona sesli izle. Klip sana kareler ve bir ses dosyası olarak veriliyor.",
+        "intro_silent": "Klibi baştan sona izle. Klibin sesi yok; sana yalnızca kareler olarak veriliyor.",
         "video_intro": "Klibi baştan sona sesli izle. Klip sana bir video dosyası olarak veriliyor "
                        "(bu mesaja ekli): {clip}\nBaşka hiçbir şey açma.",
         "frames": "Kare klasörü: {frames_dir}\nSaniyede bir kare var, toplam {count} kare ({seconds} sn). "
@@ -68,7 +70,7 @@ def build_prompt(frames_dir, seconds: int, audio_path, lang: str = DEFAULT_LANG)
         raise ValueError(f"unsupported language: {lang!r} (use en or tr)")
     t = _TEXT[lang]
     audio = t["audio"].format(audio=audio_path) if audio_path else t["no_audio"]
-    parts = [t["intro"],
+    parts = [t["intro"] if audio_path else t["intro_silent"],
              t["frames"].format(frames_dir=frames_dir, count=seconds, seconds=seconds),
              audio, t["task"], t["format"]]
     return "\n\n".join(parts) + "\n"
@@ -102,6 +104,10 @@ def ffmpeg_extract(clip_copy: Path, frames_dir: Path, audio_path: Path) -> tuple
                     "-vf", f"fps=1,scale={FRAME_WIDTH}:-2", "-start_number", "0",
                     str(frames_dir / "t%04d.png")], check=True)
     seconds = len(list(frames_dir.glob("t*.png")))
+    if seconds == 0:  # clip shorter than the first 1 fps tick: ffmpeg exits 0 with no frame
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(clip_copy), "-frames:v", "1",
+                        "-vf", f"scale={FRAME_WIDTH}:-2", str(frames_dir / "t0000.png")], check=True)
+        seconds = len(list(frames_dir.glob("t*.png")))
     probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a",
                             "-show_entries", "stream=index", "-of", "csv=p=0", str(clip_copy)],
                            capture_output=True, text=True, check=True)
@@ -145,15 +151,26 @@ def prepare(clip: Path, out_root: Path, creative_brief: str | None = None, lang:
     for token in forbid:
         if token and token.lower() in low:
             raise ValueError(f"forbidden token {token!r} appears in the path {target}")
+    # The input may be a previous output (<out_root>/clip_<hash>/clip.<ext>): check before cleanup.
+    reuse = False
+    if _is_inside(clip, target):
+        if mode == "video" and clip == target / f"clip{clip.suffix.lower()}":
+            reuse = True  # already the target copy: keep it, no copy
+        else:
+            raise ValueError(f"the input {clip} lies inside the target folder {target}; "
+                             "pick another --out-root or the original clip (nothing was changed)")
     target.mkdir(parents=True, exist_ok=True)
     for stale in (target / "frames", target / "audio.wav", *target.glob("clip.*")):
+        if reuse and stale == clip:
+            continue
         if stale.is_dir():
             shutil.rmtree(stale, ignore_errors=True)
         elif stale.exists():
             stale.unlink()  # the other mode's leftovers: each mode shows the viewer only its own files
     if mode == "video":
         clip_copy = target / f"clip{clip.suffix.lower()}"
-        shutil.copyfile(clip, clip_copy)
+        if not reuse:
+            shutil.copyfile(clip, clip_copy)
         prompt = build_video_prompt(clip_copy, lang)
         (target / "prompt.txt").write_text(prompt, encoding="utf-8", newline="\n")
         return {"dir": target, "clip": clip_copy, "frames_dir": None, "seconds": None,
@@ -164,6 +181,8 @@ def prepare(clip: Path, out_root: Path, creative_brief: str | None = None, lang:
         seconds, has_audio = ffmpeg_extract(clip, frames_dir, audio_path)
     else:
         seconds, has_audio = extract(target, clip)
+    if not seconds:
+        raise ValueError(f"no frames could be extracted from {clip}")
     audio = audio_path if has_audio else None
     prompt = build_prompt(frames_dir, seconds, audio, lang)
     (target / "prompt.txt").write_text(prompt, encoding="utf-8", newline="\n")
