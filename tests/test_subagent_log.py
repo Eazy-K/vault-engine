@@ -340,7 +340,8 @@ class TestSubagentBudget(unittest.TestCase):
         self.assertEqual(event["turns"], 4)
 
     def test_design_roles_have_their_caps(self):
-        for role, cap in (("worker-design", 60), ("worker-design-verify", 25)):
+        for role, cap in (("worker-design", 60), ("worker-design-verify", 25),
+                          ("worker-viewer", 12)):
             with self.subTest(role=role):
                 out, event = self._run(agent_type=role, turns=3)
                 self.assertEqual(out, "")
@@ -371,6 +372,7 @@ class TestFallbackTableParity(unittest.TestCase):
         self.assertEqual(mod._FallbackBudgets.ROLES, budgets.FALLBACK_ROLES)
         self.assertEqual(mod._FallbackBudgets.ROLES["worker-design"], 60)
         self.assertEqual(mod._FallbackBudgets.ROLES["worker-design-verify"], 25)
+        self.assertEqual(mod._FallbackBudgets.ROLES["worker-viewer"], 12)
 
 
 if __name__ == "__main__":

@@ -30,7 +30,8 @@ class TestBudgets(unittest.TestCase):
             b = budgets.load_budgets(data_dir)
             self.assertEqual(b, {"roles": {"worker-low": 20, "worker-medium": 60,
                                            "worker-verify": 25, "worker-design": 60,
-                                           "worker-design-verify": 25}})
+                                           "worker-design-verify": 25,
+                                           "worker-viewer": 12}})
             self.assertEqual(b["roles"], budgets.FALLBACK_ROLES)
 
     def test_config_overrides_per_role(self):
@@ -49,6 +50,8 @@ class TestBudgets(unittest.TestCase):
         self.assertEqual(budgets.role_turn_cap(b, "worker-design-verify"), 25)
         self.assertEqual(budgets.agent_max_turns(60), 90)
         self.assertEqual(budgets.agent_max_turns(25), 38)
+        self.assertEqual(budgets.role_turn_cap(b, "worker-viewer"), 12)
+        self.assertEqual(budgets.agent_max_turns(12), 18)
         self._config({"budgets": {"roles": {"worker-design": 40}}})
         b = budgets.load_budgets(self.data)
         self.assertEqual(budgets.role_turn_cap(b, "worker-design"), 40)

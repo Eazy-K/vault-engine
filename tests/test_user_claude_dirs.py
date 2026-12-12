@@ -120,6 +120,7 @@ class TestHooksAndModels(ConfigDirCase):
                     worker_verify=None, worker_verify_effort=None,
                     worker_design=None, worker_design_effort=None,
                     worker_design_verify=None, worker_design_verify_effort=None,
+                    worker_viewer=None, worker_viewer_effort=None,
                     this_computer=False, apply=True, data=str(self.data), settings=None,
                     agents_dir=None)
         base.update(kw)

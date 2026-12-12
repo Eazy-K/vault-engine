@@ -499,8 +499,8 @@ python "<projects folder>/vault-engine/tools/graph.py" claude-hooks --install
 This backs up any existing `settings.json` first (`.bak-YYYYMMDD`) and merges in:
 - a `PreToolUse` hook for the `Agent` tool, policy-based on the shared `models` config
   (`tools/model_config.py`). Allowed: `worker-low` / `worker-medium` / `worker-verify` / `worker-design` /
-  `worker-design-verify` (a model override must equal the configured one: `sonnet` by
-  default, `opus` for the two design roles) and the read-only built-in
+  `worker-design-verify` / `worker-viewer` (a model override must equal the configured one: `sonnet` by
+  default, `opus` for the design roles and the viewer) and the read-only built-in
   agents `Explore`, `Plan` and `claude-code-guide` (matched case-insensitively; they
   cannot edit files). `Explore` runs on `haiku`: when the call names no model the hook
   injects it (`updatedInput`); a different model is denied. `Plan` and
@@ -553,7 +553,7 @@ This backs up any existing `settings.json` first (`.bak-YYYYMMDD`) and merges in
   (`none` | `warn` | `block`), and prints only a `systemMessage` at 80% and at 100% of
   the turn cap. Tokens are measured only, never capped. Block is logged but not enforced at SubagentStop (the worker
   has already handed back); the mid-run gate is the PreToolUse hook `budget-guard.py`. Config shape:
-  `"budgets": {"roles": {"worker-low": 20, "worker-medium": 60, "worker-verify": 25, "worker-design": 60, "worker-design-verify": 25}, "context": {"warn_delta": 50000, "handoff_delta": 80000}}`;
+  `"budgets": {"roles": {"worker-low": 20, "worker-medium": 60, "worker-verify": 25, "worker-design": 60, "worker-design-verify": 25, "worker-viewer": 12}, "context": {"warn_delta": 50000, "handoff_delta": 80000}}`;
   missing or invalid values fall back per role to those numbers. The old shape
   (`budgets.classes` with `max_turns`/`max_tokens`, and `budgets.roles` mapping a role to a
   class name) is still read (role to class to `max_turns`, `max_tokens` ignored) and
@@ -696,6 +696,21 @@ and `--worker-design-verify <model>` / `--worker-design-verify-effort <level>`. 
 are Claude-only: Codex has no counterpart yet (a `worker-design` Codex profile waits on the
 visual-output experiment), so the Codex guard still allows only `worker-low` and `worker-medium`.
 
+### worker-viewer (Claude Code)
+
+`tools/claude-agents/worker-viewer.md` is a blind, read-only first-impression viewer for
+short video clips: Opus, medium effort, tools `Read` and `Glob` only, `maxTurns` 18 (turn
+cap 12 x 1.5). It gets a folder of frames (one per second, `t0007.png` = second 7) and
+optionally an audio file, and answers four free-form sections (what happened, what I felt,
+what I expected next, distraction) plus an `Audio:` line. It never returns PASS/FAIL, has
+no spec, diff or checklist, and is picked only when the orchestrator is told to (never on its
+own). Build its input with `py -3 tools/viewer_input.py --clip <file> [--lang en|tr]
+[--forbid TOKEN ...]`: it copies the clip to a neutral path outside any git work tree, extracts
+the frames (and `audio.wav` when there is an audio stream) with ffmpeg, and prints a fixed prompt
+that is identical for every clip (a `--brief` is accepted and discarded so the viewer is never
+primed). Set its model with `models --worker-viewer <model>` / `--worker-viewer-effort <level>`.
+Claude-only: the Codex guard does not allow it.
+
 ### codex-worker skill (Claude Code)
 
 `tools/claude-skills/codex-worker/SKILL.md` is a Claude Code skill (loaded on `/codex-worker <task>` or "have Codex do it")
@@ -718,12 +733,12 @@ appends one `codex_exec` event (token totals, turns, exit code, `profile`, `agen
 survives the handback. The verifier stays `worker-verify`.
 
 Which model each role (orchestrator, worker-low, worker-medium, worker-verify, worker-design,
-worker-design-verify) uses is one config, not six: `python tools/graph.py models` shows it (plus whether `settings.json` and
+worker-design-verify, worker-viewer) uses is one config, not seven: `python tools/graph.py models` shows it (plus whether `settings.json` and
 `~/.claude/agents/worker-*.md` already match it); `--orchestrator <model> --effort
 <level>`, `--worker-low <model>` / `--worker-low-effort <level>`, `--worker-medium
 <model>` / `--worker-medium-effort <level>`, `--worker-verify <model>` /
 `--worker-verify-effort <level>`, `--worker-design <model>` / `--worker-design-effort
-<level>`, `--worker-design-verify <model>` / `--worker-design-verify-effort <level>` change it, shared across every computer
+<level>`, `--worker-design-verify <model>` / `--worker-design-verify-effort <level>`, `--worker-viewer <model>` / `--worker-viewer-effort <level>` change it, shared across every computer
 using the vault by default (`<data repo>/vault.config.json`) or `--this-computer` for
 just this one (`<data repo>/.graph/machine.json`); `--apply` (backing up each file
 first) writes the result into `settings.json`'s `model`/`effortLevel` fields and the
