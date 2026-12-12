@@ -58,6 +58,29 @@ class TestPrompt(ViewerCase):
             for word in ("uplifting", "heroic", "bleak", "tragedy", "failure"):
                 self.assertNotIn(word, a.lower())
 
+    def test_default_language_is_turkish(self):
+        self.assertEqual(vi.DEFAULT_LANG, "tr")
+        self.assertEqual(self.prep()["prompt"], self.prep(lang="tr")["prompt"])
+        self.assertNotEqual(self.prep()["prompt"], self.prep(lang="en")["prompt"])
+        self.assertIn("Klibi", self.prep()["prompt"])
+
+    def test_headings_and_audio_line_fixed_in_both_languages(self):
+        for lang in ("en", "tr"):
+            for p in (vi.build_prompt(Path("F"), 3, None, lang),
+                      vi.build_video_prompt(Path("c.mp4"), lang)):
+                for heading in vi.FORMAT_HEADINGS:
+                    self.assertIn("\n" + heading + "\n", p)
+                self.assertIn("`Audio: evaluated`", p)
+                self.assertIn("`Audio: not evaluated", p)
+
+    def test_video_prompt_identical_for_opposite_briefs(self):
+        for lang in ("en", "tr"):
+            a = self.prep(creative_brief=HEROIC, lang=lang, mode="video")["prompt"]
+            b = self.prep(creative_brief=BLEAK, lang=lang, mode="video")["prompt"]
+            self.assertEqual(a.encode("utf-8"), b.encode("utf-8"))
+            for word in ("uplifting", "heroic", "bleak", "tragedy", "failure", "PASS", "FAIL"):
+                self.assertNotIn(word.lower(), a.lower())
+
     def test_prompt_has_no_verdict_words(self):
         for lang in ("en", "tr"):
             for audio in (None, Path("x/audio.wav")):
@@ -85,7 +108,8 @@ class TestNeutralDir(ViewerCase):
         self.assertNotIn(REPO_ROOT, (d, *d.parents))
         self.assertFalse(any((p / ".git").exists() for p in (d, *d.parents)))
         self.assertNotIn("shorts", str(d).lower())
-        self.assertEqual(res["clip"], d / "clip.mp4")
+        self.assertIsNone(res["clip"])
+        self.assertFalse(list(d.glob("clip.*")))
         self.assertEqual(res["frames_dir"], d / "frames")
         self.assertEqual(res["audio"], d / "audio.wav")
         self.assertEqual((d / "prompt.txt").read_text(encoding="utf-8"), res["prompt"])
@@ -96,7 +120,30 @@ class TestNeutralDir(ViewerCase):
     def test_no_audio_gives_none(self):
         res = self.prep(extract=lambda d, c: (2, False))
         self.assertIsNone(res["audio"])
-        self.assertIn("no audio file", res["prompt"])
+        self.assertIn("Ses dosyası yok", res["prompt"])
+        self.assertIn("no audio file", self.prep(extract=lambda d, c: (2, False), lang="en")["prompt"])
+
+    def test_video_mode_copies_only_the_clip(self):
+        res = self.prep(mode="video")  # no extract call: it would have created frames
+        d = res["dir"]
+        self.assertEqual(res["clip"], d / "clip.mp4")
+        self.assertEqual(res["clip"].read_bytes(), self.clip.read_bytes())
+        self.assertEqual(sorted(p.name for p in d.iterdir()), ["clip.mp4", "prompt.txt"])
+        self.assertIsNone(res["frames_dir"])
+        self.assertIsNone(res["audio"])
+        self.assertIn(str(res["clip"]), res["prompt"])
+
+    def test_modes_do_not_leak_into_each_other(self):
+        self.prep()  # frames first
+        d = self.prep(mode="video")["dir"]
+        self.assertEqual(sorted(p.name for p in d.iterdir()), ["clip.mp4", "prompt.txt"])
+        d = self.prep()["dir"]
+        self.assertFalse((d / "clip.mp4").exists())
+        self.assertTrue((d / "frames").is_dir())
+
+    def test_unknown_mode_refused(self):
+        with self.assertRaises(ValueError):
+            self.prep(mode="audio")
 
 
 class TestRefusals(ViewerCase):
@@ -115,6 +162,15 @@ class TestRefusals(ViewerCase):
             with self.assertRaises(ValueError):
                 vi.prepare(self.clip, root, extract=_fake_extract)
 
+    def test_cli_mode_video_prints_video_prompt(self):
+        r = subprocess.run([sys.executable, str(REPO_ROOT / "tools" / "viewer_input.py"),
+                            "--clip", str(self.clip), "--out-root", str(self.out),
+                            "--mode", "video", "--brief", HEROIC], capture_output=True)
+        self.assertEqual(r.returncode, 0)
+        text = r.stdout.decode("utf-8")
+        self.assertIn("video dosyası", text)
+        self.assertNotIn("heroic", text)
+
     def test_cli_exit_2(self):
         r = subprocess.run([sys.executable, str(REPO_ROOT / "tools" / "viewer_input.py"),
                             "--clip", str(self.clip), "--out-root", str(self.out),
@@ -132,6 +188,7 @@ class TestFfmpegIntegration(ViewerCase):
                         "sine=duration=3", "-shortest", "-pix_fmt", "yuv420p", str(clip)],
                        check=True)
         res = vi.prepare(clip, self.out, creative_brief=HEROIC)
+        self.assertFalse((res["dir"] / "clip.mp4").exists())
         for i in range(3):
             self.assertTrue((res["frames_dir"] / f"t{i:04d}.png").is_file(), i)
         self.assertFalse((res["frames_dir"] / "t0003.png").exists())

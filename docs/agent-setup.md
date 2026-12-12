@@ -701,15 +701,40 @@ visual-output experiment), so the Codex guard still allows only `worker-low` and
 `tools/claude-agents/worker-viewer.md` is a blind, read-only first-impression viewer for
 short video clips: Opus, medium effort, tools `Read` and `Glob` only, `maxTurns` 18 (turn
 cap 12 x 1.5). It gets a folder of frames (one per second, `t0007.png` = second 7) and
-optionally an audio file, and answers four free-form sections (what happened, what I felt,
+optionally an audio file (it cannot hear it, so audio is not evaluated: frames only), and answers four free-form sections (what happened, what I felt,
 what I expected next, distraction) plus an `Audio:` line. It never returns PASS/FAIL, has
 no spec, diff or checklist, and is picked only when the orchestrator is told to (never on its
-own). Build its input with `py -3 tools/viewer_input.py --clip <file> [--lang en|tr]
-[--forbid TOKEN ...]`: it copies the clip to a neutral path outside any git work tree, extracts
-the frames (and `audio.wav` when there is an audio stream) with ffmpeg, and prints a fixed prompt
-that is identical for every clip (a `--brief` is accepted and discarded so the viewer is never
-primed). Set its model with `models --worker-viewer <model>` / `--worker-viewer-effort <level>`.
-Claude-only: the Codex guard does not allow it.
+own). Build its input with `py -3 tools/viewer_input.py --clip <file> [--lang tr|en]
+[--mode frames|video] [--forbid TOKEN ...]`: in the default `frames` mode it extracts the frames
+(and `audio.wav` when there is an audio stream) with ffmpeg under a neutral path outside any git
+work tree (no copy of the clip) and prints a fixed prompt that is identical for every clip (a
+`--brief` is accepted and discarded so the viewer is never primed). The answer language defaults
+to Turkish (`--lang en` for English); the four headings and the `Audio:` line stay fixed. Set its
+model with `models --worker-viewer <model>` / `--worker-viewer-effort <level>`. As a subagent it
+is Claude-only: the Codex guard does not allow it. The sound-aware viewer is the Codex one below.
+
+### Codex viewer (`codex_worker.py viewer`)
+
+`py -3 "$VAULT_ENGINE/tools/codex_worker.py" viewer --clip <file> [--lang tr|en] [--out-root DIR]
+[--forbid TOKEN ...]` shows one clip, with sound, to `gpt-6.3-astra` (medium) through `codex exec`
+and prints its four answers and the token usage. `viewer_input.py --mode video` copies only the
+clip (no frames, no audio file) to a neutral folder; the clip goes in with `-i` after the prompt
+(`-i` takes several values and would swallow a later prompt), stdin closed, read-only sandbox. The
+profile is `tools/codex-agents/worker-viewer.toml` (`model_config.WORKER_ROLES` is unchanged;
+`codex-hooks --install` copies the file to `~/.codex/agents` like the other `worker-*.toml`, but the
+Codex agent-guard only allows the configured worker roles, so spawning it as a subagent is denied).
+Needs codex-cli >= 0.177.0 (0.167.0 rejects the model and drops the audio): older versions fail
+with a clear error and no call is made. Isolation flags: `--ignore-user-config --ignore-rules
+--ephemeral` and `--disable` for hooks, shell_tool, unified_exec, multi_agent, goals,
+image_generation, plugins, memories, tool_suggest and sleep_tool. Measured with codex-cli 0.177.3:
+no `hook:` output, the trivial run costs about 13.6k input tokens (about 100k with the user config)
+and the video tool (`video_understanding`, an app connector, so `apps` stays enabled) is still
+listed. Not removed by any flag found: the `exec` code-mode tool, `apply_patch`, web and the
+sub-agent tools; the profile rules and the read-only sandbox are the remaining guard. The answer is
+checked (first line not PASS/FAIL, the four headings, last line `Audio: ...`); any failure prints
+the reason and exits non-zero (3 codex/version/timeout, 4 invalid output). It never retries and
+never switches model. Cost grows with clip length (8 s: about 226k input tokens); re-check the
+isolation flags after every codex update.
 
 ### codex-worker skill (Claude Code)
 
