@@ -28,7 +28,8 @@ CHILD = textwrap.dedent("""
     from pathlib import Path
     sys.path.insert(0, sys.argv[1])
     import codex_worker
-    root, digest, marker, tag = Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), sys.argv[5]
+    root, digest, tag = Path(sys.argv[2]), sys.argv[3], sys.argv[5]
+    marker = Path(sys.argv[4] + "." + tag)
     with codex_worker.clip_lock(root, digest):
         with open(marker, "a") as f:
             f.write(tag + " in %.3f\\n" % time.time()); f.flush()
@@ -57,9 +58,10 @@ class TestCrossProcessLock(Tmp):
 
     def events(self, marker):
         ev = {}
-        for ln in marker.read_text().splitlines():
-            tag, what, t = ln.split()
-            ev[(tag, what)] = float(t)
+        for tag in "AB":
+            for ln in Path(str(marker) + "." + tag).read_text().splitlines():
+                _, what, t = ln.split()
+                ev[(tag, what)] = float(t)
         return ev
 
     def test_same_digest_does_not_overlap(self):
@@ -146,7 +148,7 @@ class TestRefusedRunLeavesNothing(Tmp):
 
     def test_refusal_after_lock_removes_lock_and_new_dirs(self):
         before = self.tree(self.tmp)
-        with mock.patch.object(viewer_input, "prepare", side_effect=ValueError("late refusal")):
+        with mock.patch.object(sys.modules["viewer_input"], "prepare", side_effect=ValueError("late refusal")):
             self.assertEqual(self.run_it(), 2)
         self.assertEqual(self.tree(self.tmp), before)
 
@@ -154,7 +156,7 @@ class TestRefusedRunLeavesNothing(Tmp):
         out = self.tmp / "new" / "out"
         out.mkdir(parents=True)
         before = self.tree(self.tmp)
-        with mock.patch.object(viewer_input, "prepare", side_effect=ValueError("late refusal")):
+        with mock.patch.object(sys.modules["viewer_input"], "prepare", side_effect=ValueError("late refusal")):
             self.assertEqual(self.run_it(), 2)
         self.assertEqual(self.tree(self.tmp), before)
         self.assertTrue(out.is_dir())
