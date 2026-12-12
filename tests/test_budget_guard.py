@@ -123,6 +123,26 @@ class TestBudgetGuard(unittest.TestCase):
                           e["turns"], e["tool_name"], e["session"]),
                          ("claude", "worker-low", "a1", 20, 20, "Bash", "s1"))
 
+    def test_read_only_viewer_warnings_have_no_commit_or_write_instruction(self):
+        self._write(10)  # 10/12 >= 80%
+        msg = self._run(self._payload(agent_type="worker-viewer"))["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("SubagentHandback", msg)
+        for word in ("commit", "WIP", "branch"):
+            self.assertNotIn(word, msg)
+        self._write(12)
+        reason = self._run(self._payload(agent_type="worker-viewer"))["hookSpecificOutput"][
+            "permissionDecisionReason"]
+        self.assertIn("BLOCKED", reason)
+        for word in ("commit", "WIP", "branch", "files"):
+            self.assertNotIn(word, reason)
+
+    def test_write_roles_keep_commit_instruction(self):
+        self._write(16)
+        self.assertIn("commit your WIP", self._run(self._payload())["hookSpecificOutput"]["additionalContext"])
+        self._write(20)
+        self.assertIn("where the WIP is", self._run(self._payload())["hookSpecificOutput"][
+            "permissionDecisionReason"])
+
     def test_token_overrun_alone_is_silent(self):
         self._write(3, tokens=5_000_000)
         self.assertIsNone(self._run(self._payload()))
