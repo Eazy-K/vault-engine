@@ -92,6 +92,8 @@ def _in_git_tree(path: Path) -> bool:
 
 
 def _is_inside(path: Path, parent: Path) -> bool:
+    """True if `path` is `parent` or below it; both are resolved first (symlinks, junctions, `..`)."""
+    path, parent = Path(path).resolve(), Path(parent).resolve()
     return path == parent or parent in path.parents
 
 
@@ -128,23 +130,11 @@ def clip_digest(clip: Path) -> str:
     return hashlib.sha256(clip.read_bytes()).hexdigest()[:8]
 
 
-def prepare(clip: Path, out_root: Path, creative_brief: str | None = None, lang: str = DEFAULT_LANG,
-            forbid: Iterable[str] = (), extract: Callable | None = None, mode: str = "frames") -> dict:
-    """Build the viewer input for `clip` under `out_root`.
-
-    mode "frames" (Claude worker-viewer): 1 fps frames + audio.wav, no copy of the clip.
-    mode "video" (Codex viewer): only `clip.<ext>` is copied; no frames, no audio file.
-
-    `creative_brief` is accepted and deliberately discarded: the viewer must not be primed,
-    so the prompt is byte-identical for any description of the clip.
-
-    `extract(dir, clip)` -> (seconds, has_audio) is injectable for tests (frames mode); the
-    default uses ffmpeg/ffprobe on the source clip and writes `<dir>/frames/tNNNN.png` and
-    `<dir>/audio.wav`. Raises ValueError if the target dir would be in a git work tree,
-    contain a forbidden token, or if out_root is the clip's own folder or inside it."""
-    del creative_brief
-    if mode not in MODES:
-        raise ValueError(f"unsupported mode: {mode!r} (use frames or video)")
+def check_target(clip: Path, out_root: Path, forbid: Iterable[str] = (),
+                 mode: str = "frames") -> tuple[Path, Path, bool]:
+    """Validate input and out_root WITHOUT touching the disk. Returns (clip, target, reuse);
+    raises ValueError on any refusal (missing clip, out_root in the clip's folder, git tree,
+    forbidden token, input inside the target folder that cannot be reused)."""
     clip = Path(clip).resolve()
     if not clip.is_file():
         raise ValueError(f"clip not found: {clip}")
@@ -167,6 +157,27 @@ def prepare(clip: Path, out_root: Path, creative_brief: str | None = None, lang:
         else:
             raise ValueError(f"the input {clip} lies inside the target folder {target}; "
                              "pick another --out-root or the original clip (nothing was changed)")
+    return clip, target, reuse
+
+
+def prepare(clip: Path, out_root: Path, creative_brief: str | None = None, lang: str = DEFAULT_LANG,
+            forbid: Iterable[str] = (), extract: Callable | None = None, mode: str = "frames") -> dict:
+    """Build the viewer input for `clip` under `out_root`.
+
+    mode "frames" (Claude worker-viewer): 1 fps frames + audio.wav, no copy of the clip.
+    mode "video" (Codex viewer): only `clip.<ext>` is copied; no frames, no audio file.
+
+    `creative_brief` is accepted and deliberately discarded: the viewer must not be primed,
+    so the prompt is byte-identical for any description of the clip.
+
+    `extract(dir, clip)` -> (seconds, has_audio) is injectable for tests (frames mode); the
+    default uses ffmpeg/ffprobe on the source clip and writes `<dir>/frames/tNNNN.png` and
+    `<dir>/audio.wav`. Raises ValueError if the target dir would be in a git work tree,
+    contain a forbidden token, or if out_root is the clip's own folder or inside it."""
+    del creative_brief
+    if mode not in MODES:
+        raise ValueError(f"unsupported mode: {mode!r} (use frames or video)")
+    clip, target, reuse = check_target(clip, out_root, forbid, mode)
     target.mkdir(parents=True, exist_ok=True)
     for stale in (target / "frames", target / "audio.wav", *target.glob("clip.*")):
         if reuse and stale == clip:

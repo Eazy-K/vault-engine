@@ -574,29 +574,49 @@ def exec_viewer(argv: list[str], timeout: int) -> tuple[int | None, str, str, bo
 @contextlib.contextmanager
 def clip_lock(out_root: Path, digest: str):
     """Exclusive per-clip OS lock (released on crash too): concurrent viewer runs for the same
-    clip share one folder and one `viewer_out.txt`, so they run one after another."""
+    clip share one folder and one `viewer_out.txt`, so they run one after another.
+
+    Yields a dict; the caller sets `state["refused"] = True` when the run ended without doing
+    any work. Then the lock file (and out_root with its missing parents) are removed again if
+    this call created them (the lock file only after it is released and closed)."""
+    state = {"refused": False}
+    missing = [p for p in (out_root, *out_root.parents) if not p.exists()]
     out_root.mkdir(parents=True, exist_ok=True)
-    with open(out_root / f"clip_{digest}.lock", "a+b") as fh:
+    lock_path = out_root / f"clip_{digest}.lock"
+    created = not lock_path.exists()
+    with open(lock_path, "a+b") as fh:
         if os.name == "nt":
+            import errno
             import msvcrt
             while True:
                 try:
                     fh.seek(0)
                     msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)  # retries ~10 s, then OSError
                     break
-                except OSError:
-                    continue
+                except OSError as exc:
+                    if exc.errno not in (errno.EDEADLOCK, errno.EACCES):
+                        raise  # not lock contention: do not spin on it forever
         else:
             import fcntl
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
         try:
-            yield
+            yield state
         finally:
             if os.name == "nt":
                 fh.seek(0)
                 msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
             else:
                 fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    if state["refused"] and created:
+        try:
+            lock_path.unlink()  # fails (kept) on Windows if another process has it open
+        except OSError:
+            return
+        for d in reversed(missing):  # deepest first; only dirs this call created, only if empty
+            try:
+                d.rmdir()
+            except OSError:
+                break
 
 
 def run_viewer(args) -> int:
@@ -621,8 +641,15 @@ def run_viewer(args) -> int:
     except (ValueError, OSError) as exc:
         print(f"viewer: {exc}", file=sys.stderr)
         return 2
-    with clip_lock(Path(args.out_root).resolve(), digest):
-        return _run_viewer_locked(args, viewer_input, prof, exe)
+    try:  # refuse before anything is created: no out_root, no lock file for a bad run
+        viewer_input.check_target(Path(args.clip), Path(args.out_root), args.forbid, "video")
+    except (ValueError, OSError) as exc:
+        print(f"viewer: {exc}", file=sys.stderr)
+        return 2
+    with clip_lock(Path(args.out_root).resolve(), digest) as state:
+        rc = _run_viewer_locked(args, viewer_input, prof, exe)
+        state["refused"] = rc == 2
+        return rc
 
 
 def _run_viewer_locked(args, viewer_input, prof, exe) -> int:
