@@ -279,6 +279,9 @@ class CodexWorkerTests(unittest.TestCase):
             self.assertEqual((p["name"], p["effort"]), (name, effort))
             self.assertTrue(p["model"])
             self.assertIn("You are a worker subagent", p["instructions"])
+            for guidance in ("local reads by default", "800 tokens", "preserve errors",
+                             "edits, tests, web and connectors only as needed"):
+                self.assertIn(guidance, p["instructions"])
             data = codex_worker._parse_profile((codex_worker.PROFILE_DIR / f"{name}.toml").read_text(encoding="utf-8"))
             self.assertEqual(p["instructions"], data["developer_instructions"])
             self.assertEqual(p["model"], data["model"])

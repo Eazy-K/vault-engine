@@ -51,6 +51,7 @@ INSTRUCTIONS_SRC = "config/codex/developer-instructions.md"
 RULES_SRC = "config/codex/default.rules"
 SETTINGS_SRC = "config/claude/settings.json"
 CONFIG_SRC = "config/codex/config.toml"
+CODEX_DEFAULTS = {"tool_output_token_limit": 3000}
 WS_BEGIN = "<!-- vault-engine:begin -->"
 WS_END = "<!-- vault-engine:end -->"
 WS_FILES = ("AGENTS.md", "CLAUDE.md")
@@ -629,9 +630,19 @@ def plan_config_toml(paths: g.Paths, home: Path, prior: Item | None = None) -> I
         return Item(name, target, "error", "needs Python 3.11+ (tomllib) to edit config.toml safely")
     try:
         fragment = _fragment(paths)
-        if fragment is None:
+        # Rules manage a separate file and must not opt into config.toml defaults.
+        if fragment is None and _read_source(paths, INSTRUCTIONS_SRC) is None:
             return None
         disk, eol, bom = _read_target(target)
+        try:
+            current = tomllib.loads(disk)
+        except tomllib.TOMLDecodeError as exc:
+            raise ConfigError(f"config.toml is not valid TOML: {exc}") from exc
+        # Fill missing user settings; explicit template values still take precedence.
+        defaults = {key: value for key, value in CODEX_DEFAULTS.items() if key not in current}
+        if fragment is None and not defaults:
+            return None
+        fragment = {**defaults, **(fragment or {})}
         start = disk
         if prior is not None and prior.status == "drift" and prior.new_bytes is not None:
             start = prior.new_bytes.decode("utf-8-sig").replace("\r\n", "\n")

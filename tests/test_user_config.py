@@ -108,6 +108,7 @@ class TestSources(Base):
     def test_blank_source_counts_as_absent(self):
         self.put(self.data, uc.RULES_SRC, "\n  \n")
         self.assertIsNone(uc.plan_rules(self.paths, self.codex))
+        self.assertEqual(self.items(), [])
 
     def test_engine_default_template_is_shipped(self):
         real = graph.Paths(REPO_ROOT, self.data)
@@ -117,6 +118,66 @@ class TestSources(Base):
         self.put(self.data, "config/codex/developer-instructions.md", "# x")
         self.put(self.data, "notes/a.md", "# A")
         self.assertEqual(sorted(graph.load_notes(self.data)), ["notes/a"])
+
+
+class TestCodexDefaults(Base):
+    def test_rules_only_install_leaves_config_untouched_with_or_without_parser(self):
+        self.put(self.data, uc.RULES_SRC, "# managed rule\n")
+        cfg = self.codex / "config.toml"
+        parsers = (None, tomllib) if tomllib is not None else (None,)
+        for parser in parsers:
+            for existing in (None, b"# personal settings\ninvalid TOML [\n"):
+                with self.subTest(parser=parser, existing=existing):
+                    cfg.unlink(missing_ok=True)
+                    if existing is not None:
+                        cfg.write_bytes(existing)
+                    with mock.patch.object(uc, "tomllib", parser):
+                        items = self.items()
+                        self.assertEqual([item.name for item in items], ["codex rules"])
+                        uc.install(items)
+                        self.assertEqual(uc.install(self.items()), [])
+                    self.assertEqual(cfg.read_bytes() if cfg.exists() else None, existing)
+                    self.assertEqual(list(self.codex.glob("config.toml.bak-*")), [])
+
+    def test_no_parser_without_config_fragment_remains_noop(self):
+        self.put(self.data, uc.INSTRUCTIONS_SRC, BLOCK_SRC)
+        with mock.patch.object(uc, "tomllib", None):
+            self.assertIsNone(uc.plan_config_toml(self.paths, self.codex))
+
+    @unittest.skipIf(tomllib is None, "tomllib needs Python 3.11+")
+    def test_default_install_preserves_explicit_values_and_is_idempotent(self):
+        self.put(self.data, uc.INSTRUCTIONS_SRC, BLOCK_SRC)
+        cfg = self.codex / "config.toml"
+        for value in (None, 800, 6000):
+            with self.subTest(value=value):
+                cfg.unlink(missing_ok=True)
+                if value is not None:
+                    self.put(self.codex, "config.toml",
+                             f"tool_output_token_limit = {value}  # keep\n")
+                self.assertEqual(len(uc.install(self.items())), 1)
+                parsed = tomllib.loads(cfg.read_text(encoding="utf-8"))
+                self.assertEqual(parsed["tool_output_token_limit"], 3000 if value is None else value)
+                self.assertIn(uc.BEGIN, parsed[uc.KEY])
+                if value is not None:
+                    self.assertIn(f"tool_output_token_limit = {value}  # keep", cfg.read_text())
+                snapshot = cfg.read_bytes()
+                self.assertEqual(uc.install(self.items()), [])
+                self.assertEqual(cfg.read_bytes(), snapshot)
+
+    @unittest.skipIf(tomllib is None, "tomllib needs Python 3.11+")
+    def test_vault_fragment_and_platform_overlay_override_default(self):
+        for rel in (uc.CONFIG_SRC, "config/codex/config.windows.toml"):
+            with self.subTest(rel=rel):
+                (self.data / uc.CONFIG_SRC).unlink(missing_ok=True)
+                (self.data / "config/codex/config.windows.toml").unlink(missing_ok=True)
+                self.put(self.data, rel, "tool_output_token_limit = 1200\n")
+                for existing in ("", "tool_output_token_limit = 6000\n"):
+                    self.put(self.codex, "config.toml", existing)
+                    with mock.patch.object(uc.sys, "platform", "win32"):
+                        uc.install(self.items())
+                        self.assertEqual(uc.install(self.items()), [])
+                    parsed = tomllib.loads((self.codex / "config.toml").read_text())
+                    self.assertEqual(parsed["tool_output_token_limit"], 1200)
 
 
 @unittest.skipIf(tomllib is None, "tomllib needs Python 3.11+")
@@ -361,7 +422,7 @@ class TestConfigFragment(Base):
         text = self.cfg.read_text(encoding="utf-8")
         self.assertIn("sandbox_mode = 'workspace-write'  # old\n", text)
         self.assertIn('# my settings\nmodel = "m"\n', text)
-        self.assertIn('notify = [\n  "a",\n  "b",\n]\n\n[tui]\n# keep me\n', text)
+        self.assertIn('notify = [\n  "a",\n  "b",\n]\ntool_output_token_limit = 3000\n\n[tui]\n# keep me\n', text)
         self.assertIn('theme = "dark"', text)
         data = self.parsed()
         self.assertEqual(data["tui"]["status_line"], ["model", "context-used"])
@@ -373,7 +434,7 @@ class TestConfigFragment(Base):
         self.put(self.codex, "config.toml", 'model = "m"\n\n# about t\n[t]\na = 1\n')
         self.apply()
         self.assertEqual(self.cfg.read_text(encoding="utf-8"),
-                         'model = "m"\nsandbox_mode = \'workspace-write\'\n\n# about t\n[t]\na = 1\n')
+                         'model = "m"\ntool_output_token_limit = 3000\nsandbox_mode = \'workspace-write\'\n\n# about t\n[t]\na = 1\n')
 
     def test_new_table_appended_at_end(self):
         self.put(self.data, uc.CONFIG_SRC, '[tui]\nstatus_line = ["a"]\n')
@@ -381,14 +442,15 @@ class TestConfigFragment(Base):
         self.put(self.codex, "config.toml", original)
         self.apply()
         text = self.cfg.read_text(encoding="utf-8")
-        self.assertTrue(text.startswith(original + "\n\n[tui]\n"))
+        self.assertTrue(text.startswith('model = "m"\ntool_output_token_limit = 3000\n\n[t]\na = 1\n\n[tui]\n'))
         self.assertEqual(self.parsed()["tui"], {"status_line": ["a"]})
 
     def test_new_key_in_existing_table(self):
         self.put(self.data, uc.CONFIG_SRC, "[t]\nb = 2\n")
         self.put(self.codex, "config.toml", "[t]\na = 1\n\n[u]\nc = 3\n")
         self.apply()
-        self.assertEqual(self.cfg.read_text(encoding="utf-8"), "[t]\na = 1\nb = 2\n\n[u]\nc = 3\n")
+        self.assertEqual(self.cfg.read_text(encoding="utf-8"),
+                         "tool_output_token_limit = 3000\n\n[t]\na = 1\nb = 2\n\n[u]\nc = 3\n")
 
     def test_quoted_windows_path_table_is_not_duplicated(self):
         self.put(self.data, uc.CONFIG_SRC, "[projects.'C:/Dev/vault']\ntrust_level = 'trusted'\n")
