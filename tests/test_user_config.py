@@ -121,6 +121,24 @@ class TestSources(Base):
 
 
 class TestCodexDefaults(Base):
+    def test_rules_only_install_leaves_config_untouched_with_or_without_parser(self):
+        self.put(self.data, uc.RULES_SRC, "# managed rule\n")
+        cfg = self.codex / "config.toml"
+        parsers = (None, tomllib) if tomllib is not None else (None,)
+        for parser in parsers:
+            for existing in (None, b"# personal settings\ninvalid TOML [\n"):
+                with self.subTest(parser=parser, existing=existing):
+                    cfg.unlink(missing_ok=True)
+                    if existing is not None:
+                        cfg.write_bytes(existing)
+                    with mock.patch.object(uc, "tomllib", parser):
+                        items = self.items()
+                        self.assertEqual([item.name for item in items], ["codex rules"])
+                        uc.install(items)
+                        self.assertEqual(uc.install(self.items()), [])
+                    self.assertEqual(cfg.read_bytes() if cfg.exists() else None, existing)
+                    self.assertEqual(list(self.codex.glob("config.toml.bak-*")), [])
+
     def test_no_parser_without_config_fragment_remains_noop(self):
         self.put(self.data, uc.INSTRUCTIONS_SRC, BLOCK_SRC)
         with mock.patch.object(uc, "tomllib", None):

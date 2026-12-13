@@ -630,8 +630,8 @@ def plan_config_toml(paths: g.Paths, home: Path, prior: Item | None = None) -> I
         return Item(name, target, "error", "needs Python 3.11+ (tomllib) to edit config.toml safely")
     try:
         fragment = _fragment(paths)
-        if fragment is None and not any(_read_source(paths, rel) for rel in
-                                        (INSTRUCTIONS_SRC, RULES_SRC)):
+        # Rules manage a separate file and must not opt into config.toml defaults.
+        if fragment is None and _read_source(paths, INSTRUCTIONS_SRC) is None:
             return None
         disk, eol, bom = _read_target(target)
         try:
