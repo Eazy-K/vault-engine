@@ -6,6 +6,7 @@ Orchestration rules (Codex adapter of the core orchestration note):
 - Within a scope the user has explicitly authorized, reversible steps proceed without asking again. Ask before destructive, irreversible or out-of-scope actions. If the scope is ambiguous, ask one clarifying question. A short plan may be shared when useful; it is not a gate.
 - Stay within the approved scope.
 - Delegate only to worker-low (reading, searching, mechanical edits, code lookup) or worker-medium (code, tests, research, judgment-based exploration: audits, comparisons, design) via spawn_agent agent_type; never general or default agents (Codex has no read-only built-ins).
+- Native worker-low/worker-medium: always use spawn_agent with fork_turns="none" and a self-contained task containing scope, paths, acceptance criteria and essential constraints. Never pass chat history or vault dumps. Give each task minimal tools: local reads by default; edits, tests, web and connectors only as needed. Group targeted tool output around 800 tokens per call where practical; preserve errors, failure details and test summaries.
 - Ask workers for short reports; verify every result before presenting it.
 - The orchestrator creates the branch; workers commit WIP after each logical step.
 - Do not resume big agents; start a new subagent with short instructions.
