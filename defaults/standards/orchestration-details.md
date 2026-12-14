@@ -25,7 +25,7 @@ Discovery and implementation run in separate agents. When it is not yet known wh
 
 ## Flow
 1. **Plan:** a short plan (pieces, subagent, model/effort) may be shared when useful; it is not a gate: within an explicitly authorized scope reversible steps proceed without asking again; ask before destructive, irreversible or out-of-scope actions.
-2. **Task definition:** a subagent starts with zero context: give goal, scope, file paths, acceptance criteria and relevant rules from `context`.
+2. **Task definition:** a subagent starts with zero context: give goal, scope, file paths, acceptance criteria and only the rules this task can break. Do not paste whole rule notes.
 3. **Worktree:** parallel agents that change code use separate git worktrees.
 4. **Verification:** a separate worker with a clean context (Claude Code: `worker-verify`, Sonnet, read-only plus the acceptance command; input: task file, diffstat plus diff file, acceptance output (the orchestrator writes the diff to a file and passes its path with the `git diff --stat` output); the engine's verify command does the mechanical part; for UI/visual design work `worker-design-verify`, Opus, the same checks plus the PNGs from the task's `## Screenshots` command, and a missing command or PNG is FAIL (missing input)) checks the result against the spec, the diff and the acceptance command and returns PASS or FAIL plus items; the writing worker does not verify itself, the orchestrator checks only the whole. The fix list goes to a new writing worker; after two rounds the task is `blocked`. Nothing unverified is presented as correct.
 5. **Merge:** PR, push, merge and `reinforce` happen only in the orchestrator.
