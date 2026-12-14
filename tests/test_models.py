@@ -113,7 +113,7 @@ class TestShowDefaults(ModelsTestCase):
         self.assertIn("worker-design: model=opus (default)  effort=high (default)", out)
         self.assertIn("worker-design-verify: model=opus (default)  effort=medium (default)", out)
         self.assertIn("worker-viewer: model=opus (default)  effort=medium (default)", out)
-        self.assertIn("worker-advisor: model=fable (default)  effort=high (default)", out)
+        self.assertIn("worker-advisor: model=fable (default)  effort=medium (default)", out)
 
     def test_show_lists_readonly_agents_read_only(self):
         out = self._run()

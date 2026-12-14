@@ -49,7 +49,7 @@ DEFAULT_MODELS = {
     "worker-design": {"model": "opus", "effort": "high"},
     "worker-design-verify": {"model": "opus", "effort": "medium"},
     "worker-viewer": {"model": "opus", "effort": "medium"},
-    "worker-advisor": {"model": "fable", "effort": "high"},
+    "worker-advisor": {"model": "fable", "effort": "medium"},
     # model None = inherit from the caller. Effort is not injected for read-only built-in agents;
     # Explore runs at the effort Claude Code gives it (medium, live-checked 2026-11-08).
     "explore": {"model": "haiku", "effort": None},
