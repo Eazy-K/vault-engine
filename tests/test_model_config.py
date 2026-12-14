@@ -42,8 +42,10 @@ class TestRanking(unittest.TestCase):
         self.assertEqual(mc.WORKER_ROLES, ("worker-low", "worker-medium", "worker-verify"))
         self.assertEqual(mc.DESIGN_WORKER_ROLES, ("worker-design", "worker-design-verify"))
         self.assertEqual(mc.VIEWER_ROLES, ("worker-viewer",))
+        self.assertEqual(mc.ADVISOR_ROLES, ("worker-advisor",))
         self.assertEqual(mc.CLAUDE_WORKER_ROLES,
-                         mc.WORKER_ROLES + mc.DESIGN_WORKER_ROLES + mc.VIEWER_ROLES)
+                         mc.WORKER_ROLES + mc.DESIGN_WORKER_ROLES + mc.VIEWER_ROLES + mc.ADVISOR_ROLES)
+        self.assertEqual(mc.DEFAULT_MODELS["worker-advisor"], {"model": "fable", "effort": "high"})
         self.assertEqual(mc.DEFAULT_MODELS["worker-viewer"], {"model": "opus", "effort": "medium"})
         for role in mc.CLAUDE_WORKER_ROLES:
             self.assertIn(role, mc.ROLES)

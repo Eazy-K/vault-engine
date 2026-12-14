@@ -31,7 +31,8 @@ class TestBudgets(unittest.TestCase):
             self.assertEqual(b, {"roles": {"worker-low": 20, "worker-medium": 60,
                                            "worker-verify": 25, "worker-design": 60,
                                            "worker-design-verify": 25,
-                                           "worker-viewer": 12}})
+                                           "worker-viewer": 12,
+                                           "worker-advisor": 30}})
             self.assertEqual(b["roles"], budgets.FALLBACK_ROLES)
 
     def test_config_overrides_per_role(self):

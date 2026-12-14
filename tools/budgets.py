@@ -25,7 +25,7 @@ from pathlib import Path
 
 FALLBACK_ROLES = {"worker-low": 20, "worker-medium": 60, "worker-verify": 25,
                   "worker-design": 60, "worker-design-verify": 25,
-                  "worker-viewer": 12}
+                  "worker-viewer": 12, "worker-advisor": 30}
 MAX_TURNS_MARGIN = 1.5
 
 
