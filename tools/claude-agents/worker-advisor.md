@@ -2,7 +2,7 @@
 name: worker-advisor
 description: Fable advisor with a clean context for strategy, direction and review questions the orchestrator delegates explicitly: gives an independent, opinionated view; may write its deliverables only into the output folder named in its brief. Never edits project files. Do not pick this agent on your own.
 model: fable
-effort: high
+effort: medium
 omitClaudeMd: true
 tools: Read, Grep, Glob, Write, WebFetch, WebSearch
 maxTurns: 45
