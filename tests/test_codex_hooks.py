@@ -333,15 +333,22 @@ class TestDenyProbe(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.data = self.tmp / "data"
         (self.data / ".graph").mkdir(parents=True)
+        self.home = self.tmp / "codexhome"
+        self.home.mkdir()
+        env = mock.patch.dict(os.environ, {"CODEX_HOME": str(self.home)})
+        env.start()
+        self.addCleanup(env.stop)
 
     def _fake_run(self, version="codex-cli 1.2.3", fire=True, write=False, timeout=False,
-                  flag=True, tool="apply_patch", output=""):
+                  flag=True, tool="apply_patch", output="", trust=True, trust_entry=False):
         calls = []
+        self.cwds = []
 
         def run(cmd, **kw):
             calls.append(cmd)
             if cmd[1:] == ["exec", "--help"]:
-                text = "Options:\n  --dangerously-bypass-hook-trust\n" if flag else "Options:\n"
+                text = "Options:\n" + ("  --dangerously-bypass-hook-trust\n" if flag else "") \
+                    + ("  --trust\n" if trust else "")
                 return types.SimpleNamespace(returncode=0, stdout=text, stderr="")
             if cmd[1:] == ["--version"]:
                 return types.SimpleNamespace(returncode=0, stdout=version + "\n", stderr="")
@@ -349,6 +356,10 @@ class TestDenyProbe(unittest.TestCase):
                 if timeout:
                     raise subprocess.TimeoutExpired(cmd, 1)
                 cwd = Path(kw["cwd"])
+                self.cwds.append(cwd)
+                if trust_entry:
+                    with open(self.home / "config.toml", "a", encoding="utf-8", newline="") as f:
+                        f.write(f"[projects.'{cwd}']\ntrust_level = \"trusted\"\n")
                 self.assertTrue((cwd / ".codex" / "hooks.json").is_file())
                 if fire:
                     (cwd / "fired.log").write_text(tool)
@@ -393,6 +404,90 @@ class TestDenyProbe(unittest.TestCase):
         execs = [c for c in calls if c[1:2] == ["exec"] and "--help" not in c]
         self.assertEqual(len(execs), 1)
         self.assertIn("--dangerously-bypass-hook-trust", execs[0])
+
+    def _execs(self, calls):
+        return [c for c in calls if c[1:2] == ["exec"] and "--help" not in c]
+
+    def test_trust_flag_added_when_supported(self):
+        _r, _o, calls = self._probe()
+        ex = self._execs(calls)[0]
+        self.assertEqual(ex[:3], ["codex", "exec", "--trust"])
+
+    def test_trust_flag_absent_when_unsupported(self):
+        _r, _o, calls = self._probe(trust=False)
+        self.assertNotIn("--trust", self._execs(calls)[0])
+
+    def test_work_dir_is_resolved(self):
+        run, _calls = self._fake_run()
+        with self.mock.patch("subprocess.run", side_effect=run), redirect_stdout(io.StringIO()):
+            codex_hooks.probe_deny("codex", self.data)
+        self.assertEqual(self.cwds[0], self.cwds[0].resolve())
+
+    def test_probe_removes_own_trust_entry_and_reports(self):
+        cfg = self.home / "config.toml"
+        cfg.write_bytes(b"# keep\r\nmodel = 'x'\r\n")
+        run, _ = self._fake_run(trust_entry=True)
+        buf = io.StringIO()
+        with self.mock.patch("subprocess.run", side_effect=run), redirect_stdout(buf):
+            self.assertEqual(codex_hooks.probe_deny("codex", self.data), "enforced")
+        self.assertIn("removed 1 probe trust entry", buf.getvalue())
+        self.assertEqual(cfg.read_bytes(), b"# keep\r\nmodel = 'x'\r\n")
+
+    def test_cleanup_runs_on_timeout_and_error(self):
+        cfg = self.home / "config.toml"
+        for kw in ({"timeout": True}, {}):
+            cfg.write_text("a = 1\n", encoding="utf-8")
+            run, _ = self._fake_run(trust_entry=True, **kw)
+            if not kw:
+                def run2(cmd, _run=run, **k):
+                    if cmd[1:2] == ["exec"] and "--help" not in cmd:
+                        _run(cmd, **k)
+                        raise RuntimeError("boom")
+                    return _run(cmd, **k)
+                run = run2
+            with self.mock.patch("subprocess.run", side_effect=run), redirect_stdout(io.StringIO()):
+                try:
+                    codex_hooks.probe_deny("codex", self.data)
+                except RuntimeError:
+                    pass
+            self.assertEqual(cfg.read_text(encoding="utf-8"), "a = 1\n")
+
+    def test_remove_probe_trust_preserves_everything_else(self):
+        cfg = self.home / "config.toml"
+        src = ("# top comment\r\nmodel = \"x\"\r\n\r\n"
+               "[projects.'C:\\Dev\\vault']\r\ntrust_level = \"trusted\"\r\n\r\n"
+               "[projects.'C:\\Users\\ADMINA~1\\AppData\\Local\\Temp\\vault-engine-probe-abc']\r\n"
+               "trust_level = \"trusted\"\r\n\r\n"
+               "# about next\r\n[projects.\"C:\\\\Users\\\\x\\\\vault-engine-probe-zzz\"]\r\n"
+               "trust_level = \"trusted\"\r\n"
+               "[projects.'C:\\Dev\\other']\r\ntrust_level = \"untrusted\"\r\n")
+        cfg.write_bytes(src.encode("utf-8"))
+        removed = codex_hooks.remove_probe_trust(cfg, ())
+        self.assertEqual(len(removed), 2)
+        want = ("# top comment\r\nmodel = \"x\"\r\n\r\n"
+                "[projects.'C:\\Dev\\vault']\r\ntrust_level = \"trusted\"\r\n\r\n"
+                "# about next\r\n"
+                "[projects.'C:\\Dev\\other']\r\ntrust_level = \"untrusted\"\r\n")
+        self.assertEqual(cfg.read_bytes(), want.encode("utf-8"))
+
+    def test_remove_probe_trust_matches_given_dirs_and_both_forms(self):
+        cfg = self.home / "config.toml"
+        src = ("[projects.'C:\\Users\\ADMINA~1\\t\\p1']\ntrust_level = \"trusted\"\n"
+               "[projects.'C:\\Dev\\keep']\ntrust_level = \"trusted\"\n"
+               "[projects.'C:\\Users\\Adminastrator\\t\\p1']\ntrust_level = \"trusted\"")
+        cfg.write_bytes(src.encode())
+        removed = codex_hooks.remove_probe_trust(
+            cfg, ("C:\\Users\\ADMINA~1\\t\\p1", "C:\\Users\\Adminastrator\\t\\p1"))
+        self.assertEqual(len(removed), 2)
+        self.assertEqual(cfg.read_bytes(), b"[projects.'C:\\Dev\\keep']\ntrust_level = \"trusted\"\n")
+
+    def test_remove_probe_trust_noop(self):
+        cfg = self.home / "config.toml"
+        self.assertEqual(codex_hooks.remove_probe_trust(cfg, ("x",)), [])
+        self.assertFalse(cfg.exists())
+        cfg.write_bytes(b"a = 1\r\n")
+        self.assertEqual(codex_hooks.remove_probe_trust(cfg, ("x",)), [])
+        self.assertEqual(cfg.read_bytes(), b"a = 1\r\n")
 
     def test_missing_flag_skips_exec_and_says_update(self):
         result, out, calls = self._probe(flag=False)
