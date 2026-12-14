@@ -60,8 +60,8 @@ REVISION_LINE = re.compile(r"<!-- vault-engine AGENTS\.md template: (\d+)\. ")
 # templates/AGENTS.md, raise N in its last line (`vault-engine AGENTS.md
 # template: N`) so vaults with a translated or edited copy are told about it,
 # then record the new revision and hash here.
-TEMPLATE_REVISION = 15
-TEMPLATE_SHA256 = "a300b31b5ba470d8e84cdbc35e04e3fd0ae97d5baebe5ee5ac5f20b71c9f5680"
+TEMPLATE_REVISION = 16
+TEMPLATE_SHA256 = "7d1044d3b6f14c1c11e18f3ebe5300099561aaf43e9ebb770de55f9ce6e42dd6"
 
 GRAPH_COMMAND = 'python "$VAULT_ENGINE/tools/graph.py"'
 CODE_SPAN = re.compile(r"`([^`\n]+)`")

@@ -11,8 +11,11 @@ weights:
 ## What to write
 - Write lasting, important information: preferences, decisions, project facts, things learned.
 - Don't write information that only matters for that one conversation.
-- Write user corrections and standing preferences to a note, with the date. Other models and machines cannot read an agent's private memory, so it holds only a one-line pointer.
-- Try to update an existing note first, don't create a duplicate. Delete or fix information that turns out to be wrong.
+- A correction goes to the note of the task or episode it came from. Promote it to a standing rule only if the user says it applies everywhere, or it recurs in a different task.
+- A standing rule goes to a vault note. Other models and machines cannot read an agent's private memory, so it keeps only a one-line pointer.
+- Revising a rule replaces its old text. No dated lines: git keeps the history.
+- Tool and platform facts are not rules: they live in the tool's own document.
+- Update the existing note first, don't create a duplicate. Delete wrong or superseded text.
 
 ## How to write
 - One note covers one topic. Notes mixing topics match poorly in search.
@@ -47,7 +50,7 @@ weights:
 - When a sixth item arrives, move the oldest ones with the `rotate <project>` command (see Tool), never by hand. History is the raw record: append-only, loaded only when a search matches.
 - Delegate the status and lessons update to a worker-low subagent. The orchestrator does not edit these notes inline.
 - If your section headings are not "Where we are" and "Journal", set `status_note.recent_heading` and `status_note.journal_heading` in vault.config.json.
-- "Lesson:" lines go to `<project>-lessons.md`, not to the status note: short, keyword-rich, one lesson per bullet.
+- "Lesson:" lines go to `<project>-lessons.md`, not to the status note: short, keyword-rich, one lesson per bullet. A lesson records what happened and what worked. It is not a rule.
 - Recipes (seeds, scripts, command sequences, edit files) live in the project repository, not in the vault; the status note gives the path only.
 - Every claim in the status note carries a date. Update or delete a "not yet" or "in progress" claim older than 7 days.
 
