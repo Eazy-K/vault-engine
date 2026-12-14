@@ -66,6 +66,16 @@ class TestSkipDirs(unittest.TestCase):
             self.assertIn("Kept", titles)
             self.assertNotIn("Old", titles)
 
+    def test_archive_dir_skipped_by_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "archive" / "old.md", "---\n---\n# Old\n")
+            write(root / "kept.md", "---\n---\n# Kept\n")
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("VAULT_SKIP_DIRS", None)
+                notes = graph._load_notes_from(root, "test")
+            self.assertEqual({n.title for n in notes.values()}, {"Kept"})
+
     def test_claude_worktree_copy_is_not_loaded(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
