@@ -5,6 +5,7 @@ All notable changes to vault-engine. Versions follow [SemVer](https://semver.org
 ## [Unreleased]
 
 ### Added
+- `worker-advisor` agent role (Claude subagent only, default model `fable`, effort `high`, turn cap 30): an independent advisor with a clean context that the orchestrator delegates strategy, direction and review questions to; tools `Read`, `Grep`, `Glob`, `Write`, `WebFetch`, `WebSearch`, writes only into the output folder named in its brief. Configure with `graph.py models --worker-advisor <model>` / `--worker-advisor-effort <level>`.
 - Codex blind viewer: `py -3 tools/codex_worker.py viewer --clip <file>` shows a clip with sound to `gpt-6.3-astra` through `codex exec` (profile `tools/codex-agents/worker-viewer.toml`, isolated from user config and hooks, needs codex-cli >= 0.177.0, no retry or model fallback) and validates the four-section answer; `viewer_input.py` gains `--mode frames|video` and the answer language now defaults to Turkish (`--lang en` for English; headings and the `Audio:` line stay fixed). In `frames` mode the clip is no longer copied next to the frames.
 - `worker-viewer` agent role (Claude subagent only, frames only: audio is not evaluated, `opus`, read-only, `Read` and `Glob` only): a blind first-impression viewer for short clips that answers four free-form questions and never PASS/FAIL, plus `tools/viewer_input.py`, which copies a clip to a neutral path outside any git tree, extracts 1 fps frames and audio, and builds a prompt that is identical whatever the clip's creative description.
 

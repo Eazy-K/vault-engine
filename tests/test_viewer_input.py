@@ -257,5 +257,19 @@ class TestViewerAgentFile(unittest.TestCase):
         self.assertIn("Audio: not evaluated", body)
 
 
+class TestAdvisorAgentFile(unittest.TestCase):
+    def test_frontmatter_and_rules(self):
+        text = (REPO_ROOT / "tools" / "claude-agents" / "worker-advisor.md").read_text(encoding="utf-8")
+        _, head, body = text.split("---\n", 2)
+        fm = {k: v.strip() for k, v in (line.partition(":")[::2] for line in head.splitlines())}
+        self.assertEqual(fm["name"], "worker-advisor")
+        self.assertEqual((fm["model"], fm["effort"], fm["omitClaudeMd"]), ("fable", "high", "true"))
+        self.assertEqual(fm["tools"], "Read, Grep, Glob, Write, WebFetch, WebSearch")
+        self.assertEqual(fm["maxTurns"], "45")
+        self.assertIn("Do not pick this agent on your own.", fm["description"])
+        self.assertIn("Never edits project files.", fm["description"])
+        self.assertIn("output folder", body)
+
+
 if __name__ == "__main__":
     unittest.main()

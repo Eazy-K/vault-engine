@@ -1,6 +1,6 @@
 """`graph.py models`: one source of truth for which Claude Code model each role
 (orchestrator, worker-low, worker-medium, worker-verify, worker-design,
-worker-design-verify, worker-viewer) uses, instead of settings.json,
+worker-design-verify, worker-viewer, worker-advisor) uses, instead of settings.json,
 tools/claude-agents/worker-*.md and agent-guard.py each hard-coding their own
 (see tools/model_config.py for the ranking and the config layering rules).
 
@@ -38,7 +38,8 @@ FLAG_TO_ROLE = {"orchestrator": "orchestrator", "worker_low": "worker-low",
                  "worker_medium": "worker-medium", "worker_verify": "worker-verify",
                  "worker_design": "worker-design",
                  "worker_design_verify": "worker-design-verify",
-                 "worker_viewer": "worker-viewer"}
+                 "worker_viewer": "worker-viewer",
+                 "worker_advisor": "worker-advisor"}
 
 
 # --- config read/write --------------------------------------------------------
@@ -293,6 +294,8 @@ def cmd_models(args: argparse.Namespace) -> None:
     set_value("worker-design-verify", "effort", args.worker_design_verify_effort)
     set_value("worker-viewer", "model", args.worker_viewer)
     set_value("worker-viewer", "effort", args.worker_viewer_effort)
+    set_value("worker-advisor", "model", args.worker_advisor)
+    set_value("worker-advisor", "effort", args.worker_advisor_effort)
 
     if role_updates:
         target = machine_path if args.this_computer else shared_path
@@ -352,7 +355,7 @@ def _report_and_apply(args: argparse.Namespace, effective: dict, settings_path: 
 def register(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser("models", help="show or set which Claude Code model each role "
                                        "(orchestrator, worker-low, worker-medium, worker-verify, "
-                                       "worker-design, worker-design-verify, worker-viewer) uses")
+                                       "worker-design, worker-design-verify, worker-viewer, worker-advisor) uses")
     p.add_argument("--orchestrator", help="set the orchestrator model (e.g. opus, sonnet)")
     p.add_argument("--effort", help="set the orchestrator's effort (e.g. low, medium, high)")
     p.add_argument("--worker-low", help="set the worker-low model")
@@ -367,6 +370,8 @@ def register(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--worker-design-verify-effort", help="set the worker-design-verify effort")
     p.add_argument("--worker-viewer", help="set the worker-viewer model (blind clip viewer)")
     p.add_argument("--worker-viewer-effort", help="set the worker-viewer effort")
+    p.add_argument("--worker-advisor", help="set the worker-advisor model (independent advisor, default fable)")
+    p.add_argument("--worker-advisor-effort", help="set the worker-advisor effort")
     p.add_argument("--this-computer", action="store_true",
                     help="write to this computer's .graph/machine.json instead of the "
                          "shared vault.config.json")

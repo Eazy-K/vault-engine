@@ -89,6 +89,16 @@ class TestAgentGuard(unittest.TestCase):
         self.assertDenied(_run(_agent_call("worker-viewer", "sonnet")))
         self.assertDenied(_run(_agent_call("worker-viewer", "haiku")))
 
+    def test_advisor_allowed_without_model_and_with_fable(self):
+        for model in (None, "fable", "Fable"):
+            out = _run(_agent_call("worker-advisor", model))
+            self.assertEqual(out.returncode, 0)
+            self.assertEqual(out.stdout.strip(), "", model)
+
+    def test_advisor_denied_with_wrong_model(self):
+        for model in ("opus", "sonnet", "haiku"):
+            self.assertDenied(_run(_agent_call("worker-advisor", model)))
+
     def test_worker_medium_with_opus_still_denied(self):
         self.assertDenied(_run(_agent_call("worker-medium", "opus")))
 
@@ -113,6 +123,8 @@ class TestAgentGuard(unittest.TestCase):
         self.assertEqual(run("worker-design-verify", None).stdout.strip(), "")
         self.assertEqual(run("worker-viewer", "opus").stdout.strip(), "")
         self.assertDenied(run("worker-viewer", "sonnet"))
+        self.assertEqual(run("worker-advisor", "fable").stdout.strip(), "")
+        self.assertDenied(run("worker-advisor", "opus"))
         self.assertDenied(run("worker-design", "sonnet"))
         self.assertDenied(run("worker-medium", "opus"))
 

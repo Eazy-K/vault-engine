@@ -124,7 +124,7 @@ class TestClaudeOnlyDesignRoles(unittest.TestCase):
     """worker-design / worker-design-verify are Claude Code only (task 0066)."""
 
     def test_design_roles_denied(self):
-        for role in ("worker-design", "worker-design-verify", "worker-viewer"):
+        for role in ("worker-design", "worker-design-verify", "worker-viewer", "worker-advisor"):
             for args in ({"agent_type": role}, {"agent_type": role, "model": "gpt-6.1-sol"}):
                 with self.subTest(args=args):
                     out = spawn("spawn_agent", args)
@@ -141,6 +141,7 @@ class TestClaudeOnlyDesignRoles(unittest.TestCase):
         self.assertNotIn("worker-design", mod._worker_roles())
         self.assertNotIn("worker-design-verify", mod._worker_roles())
         self.assertNotIn("worker-viewer", mod._worker_roles())
+        self.assertNotIn("worker-advisor", mod._worker_roles())
         with tempfile.TemporaryDirectory() as tmp:
             agents = Path(tmp)
             for role in ("worker-low", "worker-medium", "worker-design", "worker-design-verify",
