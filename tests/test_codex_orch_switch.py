@@ -126,10 +126,18 @@ class TestCodexHooksInert(Base):
         (tools / "orch_gate.py").write_text("raise RuntimeError('broken')\n", encoding="utf-8")
         shutil.copy2(TOOLS / "model_config.py", tools / "model_config.py")
         shutil.copytree(TOOLS / "codex-agents", tools / "codex-agents")
+        rule_dir = self.tmp / "defaults" / "config" / "codex"
+        rule_dir.mkdir(parents=True)
+        shutil.copy2(RULE_FILE, rule_dir / RULE_FILE.name)
         for script, payload in (
                 ("agent-guard.py", {"hook_event_name": "PreToolUse", "tool_name": "spawn_agent",
                                     "tool_input": {"agent_type": "default"}}),
-                ("context-warn.py", {"session_id": "s", "hook_event_name": "UserPromptSubmit"})):
+                ("context-warn.py", {"session_id": "s", "hook_event_name": "UserPromptSubmit"}),
+                ("orchestration-context.py", {"session_id": "s", "source": "startup",
+                                              "hook_event_name": "SessionStart"}),
+                ("subagent-log.py", {"session_id": "s", "agent_id": "abc",
+                                     "agent_type": "worker-low",
+                                     "hook_event_name": "SubagentStop"})):
             shutil.copy2(HOOKS / script, tools / "codex-hooks" / script)
             with self.subTest(hook=script):
                 env = self.env({"VAULT_ORCH": "off"})
@@ -137,7 +145,35 @@ class TestCodexHooksInert(Base):
                                       input=json.dumps(payload), capture_output=True, text=True,
                                       env=env, timeout=60)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
-                self.assertTrue(proc.stdout.strip(), "hook went silent although the gate is broken")
+                out = proc.stdout.strip()
+                if script == "subagent-log.py":
+                    log = self.data / ".graph" / "usage.log"
+                    self.assertTrue(log.exists() and log.read_text(encoding="utf-8").strip(),
+                                    "subagent-log did not log although the gate is broken")
+                elif script == "orchestration-context.py":
+                    expected = RULE_FILE.read_text(encoding="utf-8").replace("\r\n", "\n").strip("\n")
+                    self.assertEqual(json.loads(out)["hookSpecificOutput"]["additionalContext"],
+                                     expected)
+                else:
+                    self.assertTrue(out, "hook went silent although the gate is broken")
+
+    def test_delegation_flush_silent_when_off(self):
+        s = "codex-orch-switch"
+        bash = {"session_id": s, "turn_id": "t1", "tool_name": "Bash",
+                "hook_event_name": "PostToolUse", "tool_input": {"command": "make build"}}
+        stop = {"session_id": s, "turn_id": "t1", "hook_event_name": "Stop"}
+        log = self.data / ".graph" / "usage.log"
+        results = {}
+        for label, extra in (("off", {"VAULT_ORCH": "off"}), ("on", {})):
+            env = self.env(extra)
+            env["CODEX_DELEGATION_WARN_STATE_DIR"] = str(self.tmp / f"dw-{label}")
+            log.unlink(missing_ok=True)
+            outs = [self.run_hook("delegation-warn.py", c, env).stdout.strip()
+                    for c in [bash] * 8 + [stop]]
+            events = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+            results[label] = ([o for o in outs if o and o != "{}"], events)
+        self.assertEqual(results["off"], ([], []))
+        self.assertTrue(results["on"][1], "Stop flush logged nothing without the switch")
 
     def test_git_guard_still_blocks_with_orch_off(self):
         payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "s",
