@@ -6,7 +6,7 @@ from pathlib import Path
 
 DEFAULTS = Path(__file__).resolve().parent.parent / "defaults"
 CORE = DEFAULTS / "standards" / "orchestration.md"
-CODEX = DEFAULTS / "config" / "codex" / "developer-instructions.md"
+CODEX = DEFAULTS / "config" / "codex" / "orchestration-instructions.md"  # delivered by the SessionStart hook
 
 REQUIRED = [
     "owns triage, planning, coordination, verification",

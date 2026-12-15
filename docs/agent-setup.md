@@ -461,6 +461,8 @@ after step 2.
    ```text
    config/
      codex/developer-instructions.md   block in developer_instructions of config.toml
+     codex/orchestration-instructions.md  not merged; read by the Codex SessionStart hook
+                                       while orchestration is active (VAULT_ORCH)
      codex/default.rules               marked block in rules/default.rules
      codex/config.toml                 TOML keys/tables upserted into config.toml
      codex/config.windows.toml         same, applied only on Windows (.linux, .darwin too)
