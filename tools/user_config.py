@@ -806,6 +806,7 @@ def cmd_user_config(args: argparse.Namespace) -> None:
         print("user-config: no config templates (nothing in defaults/config or <data>/config)")
         return
     if args.install:
+        g.refuse_on_memory_profile(data, "user-config --install", getattr(args, "force", False))
         failed = [i for i in items if i.status == "error"]
         for item in failed:
             print(f"ERROR {item.name}: {item.message}")
@@ -832,5 +833,7 @@ def register(sub: argparse._SubParsersAction) -> None:
                         help="report drift, exit 1 if any (default)")
     parser.add_argument("--install", action="store_true",
                         help="apply the templates, backing up each file before its first change")
+    parser.add_argument("--force", action="store_true",
+                        help="let --install run even when the vault is on the memory profile")
     parser.add_argument("--data", help="data dir (default: resolve_data_dir())")
     parser.set_defaults(func=cmd_user_config)

@@ -229,6 +229,17 @@ def install_profile_or_full() -> str:
         return "full"
 
 
+def refuse_on_memory_profile(data: Path | None, command: str, force: bool = False) -> None:
+    """Exit non-zero with a one-line message when `command` would install orchestration
+    parts into a vault whose INSTALLED profile (not the VAULT_ORCH switch) is memory.
+    `force` skips the check. Dry runs and checks that write nothing do not call this."""
+    if force or read_install_profile(data) != "memory":
+        return
+    sys.exit(f"{command}: this vault is on the memory profile (no orchestration layer); "
+             'set "profile": "full" in vault.config.json (or run `init <data> --profile full`) '
+             "to switch, or pass --force to install anyway")
+
+
 OLLAMA_URL = os.environ.get("VAULT_OLLAMA_URL", "http://127.0.0.1:11434")
 try:
     OLLAMA_START_TIMEOUT = float(os.environ.get("VAULT_OLLAMA_START_TIMEOUT", "15"))

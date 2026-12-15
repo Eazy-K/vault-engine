@@ -19,7 +19,7 @@ What needs to be done, and why?
 - Files not to touch:
 
 ## Files
-<!-- Filled from Explore output. One bullet per file: path, symbol(s), line range. Then a "Do not touch" sub-list. Optional; worker prompts carry this section. -->
+<!-- Filled from Explore output. One bullet per file: path, symbol(s), line range. Then a "Do not touch" sub-list. Optional. -->
 -
 - Do not touch:
   -
@@ -34,7 +34,7 @@ python -I -m unittest discover -s tests -q
 ```
 
 ## Screenshots
-Optional: only for UI/visual design tasks; delete it otherwise. One command line that writes PNG files to a folder (the project's own tool). `worker-design` runs it before reporting and `worker-design-verify` reads the PNGs; without it the verifier answers FAIL (missing input).
+Optional: only for UI/visual design tasks; delete it otherwise. One command line that writes PNG files to a folder (the project's own tool).
 ```bash
 <command that writes PNG files> --out <folder>
 ```

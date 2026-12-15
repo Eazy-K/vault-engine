@@ -274,6 +274,8 @@ def cmd_models(args: argparse.Namespace) -> None:
     shared_path = data_dir / "vault.config.json"
     machine_path = data_dir / ".graph" / "machine.json"
     role_updates: dict[str, dict[str, str]] = {}
+    if args.apply:
+        g.refuse_on_memory_profile(data_dir, "models --apply", getattr(args, "force", False))
 
     def set_value(role: str, field: str, value: str | None) -> None:
         if value is None:
@@ -379,6 +381,8 @@ def register(sub: argparse._SubParsersAction) -> None:
                     help="also write the effective config into settings.json's "
                          "model/effortLevel and the worker-*.md frontmatter "
                          "(backs up each file first)")
+    p.add_argument("--force", action="store_true",
+                   help="let --apply run even when the vault is on the memory profile")
     p.add_argument("--data", help="data dir (default: resolve_data_dir())")
     p.add_argument("--settings", help="settings.json path (default: every registered Claude "
                                        "config dir, see `claude-dirs`; ~/.claude or "
