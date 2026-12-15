@@ -433,21 +433,31 @@ def _post_update(engine: Path, data: Path, args, *, moved: bool, migrate: bool =
         if result.returncode != 0:
             print(f"update: migrate failed ({rollback})")
             return False
+    memory_only = g.read_install_profile(data) == "memory"
     if moved:
         # --no-env: the engine and data folders did not move, and shell startup
         # files or setx are never changed without the user running setup themselves.
         print("running: setup --yes --no-env")
-        result = run_step(engine, data, ["setup", "--yes", "--no-env", "--data", str(data)])
+        setup_args = ["setup", "--yes", "--no-env", "--data", str(data)]
+        if memory_only:
+            setup_args.insert(3, "--no-agents")
+        result = run_step(engine, data, setup_args)
         _print_step_output(result)
         if result.returncode != 0:
             print(f"update: setup failed ({rollback})")
             return False
     _handle_agents_md(engine, data, args)
-    _agents_step(engine, data, args)
-    _claude_hooks_step(engine, data, args)
-    _models_step(engine, data, args)
-    _codex_hooks_step(engine, data, args)
-    config_ok = _user_config_step(engine, data, args)
+    config_ok = True
+    if memory_only:
+        print("profile memory: skipping the agents, models, codex-hooks and user-config "
+              "steps (orchestration layer not installed)")
+        _claude_hooks_step(engine, data, args)
+    else:
+        _agents_step(engine, data, args)
+        _claude_hooks_step(engine, data, args)
+        _models_step(engine, data, args)
+        _codex_hooks_step(engine, data, args)
+        config_ok = _user_config_step(engine, data, args)
     print("running: doctor")
     result = run_step(engine, data, ["doctor"])
     _print_step_output(result)
@@ -480,7 +490,9 @@ def _claude_hooks_step(engine: Path, data: Path, args) -> None:
             print(line)
     if result.returncode != 0 or "would update" not in result.stdout:
         return
-    print("\nClaude Code hooks (agent-guard, context-warn, status line) are missing or out of date:")
+    print("\nClaude Code hooks (" + ("reinforce-check, git-guard, status line"
+          if g.read_install_profile(data) == "memory"
+          else "agent-guard, context-warn, status line") + ") are missing or out of date:")
     _print_step_output(result)
     install = _consent(args, "claude_hooks")
     if not install and not args.yes and g.stdin_is_interactive():
@@ -796,6 +808,17 @@ def _read_optional(path: Path) -> str | None:
         return None
 
 
+def agents_template_path(engine: Path, data: Path) -> Path:
+    """The AGENTS.md template for the data dir's install profile: templates/AGENTS.md
+    (full) or templates/AGENTS.memory.md (memory, no orchestration). Falls back to
+    the full template if the engine ships no memory one."""
+    if g.read_install_profile(data) == "memory":
+        memory = engine / "templates" / "AGENTS.memory.md"
+        if memory.exists():
+            return memory
+    return engine / "templates" / "AGENTS.md"
+
+
 def agents_md_status(engine: Path, data: Path) -> tuple[str, str]:
     """How <data>/AGENTS.md relates to the engine's templates/AGENTS.md, as
     (state, message). States:
@@ -808,9 +831,10 @@ def agents_md_status(engine: Path, data: Path) -> tuple[str, str]:
       - "missing": the vault has no AGENTS.md;
       - "unknown": the engine has no template to compare with.
     Shared by `update` and `doctor`; never raises."""
-    template = _read_optional(engine / "templates" / "AGENTS.md")
+    template_path = agents_template_path(engine, data)
+    template = _read_optional(template_path)
     if template is None:
-        return "unknown", "the engine has no templates/AGENTS.md"
+        return "unknown", f"the engine has no templates/{template_path.name}"
     current = _read_optional(data / "AGENTS.md")
     if current is None:
         return "missing", f"{data / 'AGENTS.md'} does not exist"
@@ -830,7 +854,7 @@ def agents_md_status(engine: Path, data: Path) -> tuple[str, str]:
 
 
 def _agents_diff(engine: Path, data: Path) -> str | None:
-    template = engine / "templates" / "AGENTS.md"
+    template = agents_template_path(engine, data)
     target = data / "AGENTS.md"
     t_text = _read_optional(template) or ""
     d_text = _read_optional(target) or ""
@@ -842,7 +866,7 @@ def _agents_diff(engine: Path, data: Path) -> str | None:
 
 
 def _write_agents(engine: Path, data: Path) -> None:
-    template_text = (engine / "templates" / "AGENTS.md").read_text(encoding="utf-8")
+    template_text = agents_template_path(engine, data).read_text(encoding="utf-8")
     (data / "AGENTS.md").write_text(template_text, encoding="utf-8", newline="\n")
     print(f"wrote {data / 'AGENTS.md'}")
     revision = _template_revision(template_text)
