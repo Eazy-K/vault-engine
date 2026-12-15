@@ -56,6 +56,12 @@ python "$VAULT_ENGINE/tools/graph.py" codex-worker --task <id|path> --worktree <
 ```
 - The verifier stays `worker-verify`; `danger-full-access` is never used.
 
+## Inbox tasks and engine updates
+- Tasks from `inbox/` (see the `inbox` note): worker prompts (`codex-worker`) carry the task's `## Files` section as a separate block before the task body.
+- `worker-design` runs the task's `## Screenshots` command before reporting and `worker-design-verify` reads the PNGs; without that section the verifier answers FAIL (missing input).
+- When an orchestrator hands a task to a worker, it gives the worker only the task path.
+- `update --all` (run once the user agreed) refreshes hooks, agent files and model settings without prompts.
+
 ## Models
 `python "$VAULT_ENGINE/tools/graph.py" models` shows the effective role-to-model config and whether the tool settings match; `--orchestrator`, `--effort`, `--worker-low`, `--worker-low-effort`, `--worker-medium`, `--worker-medium-effort`, `--worker-verify`, `--worker-verify-effort`, `--worker-design`, `--worker-design-effort`, `--worker-design-verify`, `--worker-design-verify-effort`, `--worker-viewer`, `--worker-viewer-effort` change it (`--this-computer` for one machine), `--apply` writes it out. This command manages Claude worker models only; Codex worker model/effort live in `tools/codex-agents/worker-*.toml` (installed copies in the `agents` folder of the Codex home; customized copies are kept and reported by doctor).
 
