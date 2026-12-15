@@ -39,12 +39,18 @@ HOOKS = {
 }
 # Shell calls only: denies force push / --no-verify (see codex-hooks/git-guard.py).
 GIT_MATCHER = "^(Bash|exec_command|shell_command|shell|local_shell)$"
+# SessionStart sources (startup, resume, clear, compact, fork); a fork inherits its history.
+SESSION_MATCHER = "startup|resume|clear|compact"
 HOOK_LIST = [(event, filename, matcher) for event, (filename, matcher) in HOOKS.items()]
 HOOK_LIST.append(("PreToolUse", "git-guard.py", GIT_MATCHER))
 # Measurement: Stop flushes the last turn's orchestrator_prompt event; SubagentStop
 # logs one subagent_stop event per finished subagent (both documented Codex events).
 HOOK_LIST.append(("Stop", "delegation-warn.py", None))
 HOOK_LIST.append(("SubagentStop", "subagent-log.py", None))
+# Delivers the orchestration rule as SessionStart additionalContext only while the
+# orchestration layer is active (VAULT_ORCH, see orch_gate.py); it is no longer part
+# of the static developer_instructions in config.toml.
+HOOK_LIST.append(("SessionStart", "orchestration-context.py", SESSION_MATCHER))
 EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 _SAFE_ARG = re.compile(r"[A-Za-z0-9_./:~+-]+")
 
