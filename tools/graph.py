@@ -549,9 +549,10 @@ ORCHESTRATION_LAYER = "orchestration"  # frontmatter `layer:` value of notes onl
 
 
 def _load_notes_from(root: Path, source: str, skip_layer: str | None = None,
-                     skipped_ids: set[str] | None = None) -> dict[str, Note]:
-    """Notes under root. A note whose frontmatter has `layer: <skip_layer>` is left
-    out (its id goes into skipped_ids when given)."""
+                     skipped_ids: set[str] | None = None,
+                     skip_ids: set[str] | frozenset[str] = frozenset()) -> dict[str, Note]:
+    """Notes under root. A note whose frontmatter has `layer: <skip_layer>`, or whose
+    id is in skip_ids, is left out (its id goes into skipped_ids when given)."""
     notes: dict[str, Note] = {}
     if not root.is_dir():
         return notes
@@ -567,7 +568,8 @@ def _load_notes_from(root: Path, source: str, skip_layer: str | None = None,
         if rel.name.startswith("_"):
             continue
         meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))
-        if skip_layer and meta.get("layer") == skip_layer:
+        if skip_layer and (meta.get("layer") == skip_layer
+                           or rel.with_suffix("").as_posix() in skip_ids):
             if skipped_ids is not None:
                 skipped_ids.add(rel.with_suffix("").as_posix())
             continue
@@ -593,11 +595,15 @@ def load_notes(data: Path, defaults: Path | None = None, profile: str = "full",
                skipped_ids: set[str] | None = None) -> dict[str, Note]:
     """Defaults (shipped generic notes) first, then data notes of the same id
     override them, so a user can customise or replace any default note. Under the
-    memory profile, default notes marked `layer: orchestration` are not loaded."""
+    memory profile, notes marked `layer: orchestration` are not loaded, wherever they
+    live; a data note with the id of such a default note counts as marked too."""
     skip = ORCHESTRATION_LAYER if profile == "memory" else None
-    notes = (_load_notes_from(defaults, "default", skip, skipped_ids)
+    own_skipped: set[str] = set()
+    notes = (_load_notes_from(defaults, "default", skip, own_skipped)
              if defaults is not None else {})
-    notes.update(_load_notes_from(data, "data"))
+    notes.update(_load_notes_from(data, "data", skip, own_skipped, frozenset(own_skipped)))
+    if skipped_ids is not None:
+        skipped_ids.update(own_skipped)
     return notes
 
 
