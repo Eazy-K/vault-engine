@@ -6,7 +6,19 @@ Motor herkese açıktır ve içinde kişisel bilgi yoktur. Notlarınız sizin sa
 
 *Tam referans (İngilizce): [README.md](README.md)*
 
-## Hızlı kurulum
+## 5 dakikada deneyin (yalnızca hafıza)
+
+Yalnızca hafıza istiyor, iş ajanları istemiyorsanız. Python 3.11+ ve git gerekir.
+
+1. Depoyu klonlayın: `git clone https://github.com/Eazy-K/vault-engine vault-engine`
+2. Örnek notlarla bir veri klasörü oluşturun: `python vault-engine/tools/graph.py init <veri-klasörü> --profile memory --demo --yes`
+3. Asistanınıza bağlayın: `python vault-engine/tools/graph.py setup --data <veri-klasörü> --yes`
+
+Sonra asistanınızı bir proje klasöründe açıp bir şey sorun ya da örnek bir sorguyu kendiniz çalıştırın, örneğin `python vault-engine/tools/graph.py context "jobs run twice after a worker crash"` (`VAULT_DATA` veri klasörüne ayarlı olmalı). Örnek sorgular: [examples/README.md](examples/README.md).
+
+Veri klasörü başka bir git deposunun içinde olmamalıdır. Hafıza profili iş ajanı ve orkestrasyon kuralı kurmaz; yalnızca reinforce-check ve git-guard hook'larını kurar. Tam kurulum için aşağıya ve [docs/agent-setup.md](docs/agent-setup.md) dosyasına bakın.
+
+## Tam kurulum (hızlı kurulum)
 
 Kurulu ve giriş yapılmış bir AI kodlama asistanı gerekir. Ona şunu yapıştırın (İngilizce kalabilir; asistan sizinle Türkçe konuşmaya devam eder):
 
