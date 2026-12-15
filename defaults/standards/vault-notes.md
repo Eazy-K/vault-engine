@@ -48,7 +48,7 @@ weights:
 - A note under `projects/<project>/` with `entry: true` in its frontmatter counts as an entry note too: it loads outside the budget when that project is active, with the same 5,000 character limit. Keep one project's entry notes under about 10 KB together; `lint` warns above that.
 - Sections: purpose and decisions (short), "Where we are" (at most 5 dated items, newest first), "Open work", "Next step".
 - When a sixth item arrives, move the oldest ones with the `rotate <project>` command (see Tool), never by hand. History is the raw record: append-only, loaded only when a search matches.
-- Delegate the status and lessons update to a worker-low subagent. The orchestrator does not edit these notes inline.
+- Update the status and lessons notes; if you use the orchestration layer, delegate this to a worker-low subagent (the orchestrator does not edit these notes inline).
 - If your section headings are not "Where we are" and "Journal", set `status_note.recent_heading` and `status_note.journal_heading` in vault.config.json.
 - "Lesson:" lines go to `<project>-lessons.md`, not to the status note: short, keyword-rich, one lesson per bullet. A lesson records what happened and what worked. It is not a rule.
 - Recipes (seeds, scripts, command sequences, edit files) live in the project repository, not in the vault; the status note gives the path only.
