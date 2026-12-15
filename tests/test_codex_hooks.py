@@ -456,7 +456,7 @@ class TestDenyProbe(unittest.TestCase):
         cfg = self.home / "config.toml"
         src = ("# top comment\r\nmodel = \"x\"\r\n\r\n"
                "[projects.'C:\\Dev\\vault']\r\ntrust_level = \"trusted\"\r\n\r\n"
-               "[projects.'C:\\Users\\ADMINA~1\\AppData\\Local\\Temp\\vault-engine-probe-abc']\r\n"
+               "[projects.'C:\\Users\\LONGUS~1\\AppData\\Local\\Temp\\vault-engine-probe-abc']\r\n"
                "trust_level = \"trusted\"\r\n\r\n"
                "# about next\r\n[projects.\"C:\\\\Users\\\\x\\\\vault-engine-probe-zzz\"]\r\n"
                "trust_level = \"trusted\"\r\n"
@@ -472,12 +472,12 @@ class TestDenyProbe(unittest.TestCase):
 
     def test_remove_probe_trust_matches_given_dirs_and_both_forms(self):
         cfg = self.home / "config.toml"
-        src = ("[projects.'C:\\Users\\ADMINA~1\\t\\p1']\ntrust_level = \"trusted\"\n"
+        src = ("[projects.'C:\\Users\\LONGUS~1\\t\\p1']\ntrust_level = \"trusted\"\n"
                "[projects.'C:\\Dev\\keep']\ntrust_level = \"trusted\"\n"
-               "[projects.'C:\\Users\\Adminastrator\\t\\p1']\ntrust_level = \"trusted\"")
+               "[projects.'C:\\Users\\LongUserName\\t\\p1']\ntrust_level = \"trusted\"")
         cfg.write_bytes(src.encode())
         removed = codex_hooks.remove_probe_trust(
-            cfg, ("C:\\Users\\ADMINA~1\\t\\p1", "C:\\Users\\Adminastrator\\t\\p1"))
+            cfg, ("C:\\Users\\LONGUS~1\\t\\p1", "C:\\Users\\LongUserName\\t\\p1"))
         self.assertEqual(len(removed), 2)
         self.assertEqual(cfg.read_bytes(), b"[projects.'C:\\Dev\\keep']\ntrust_level = \"trusted\"\n")
 
