@@ -8,15 +8,36 @@ The engine is public and contains no personal data. Your notes live in a separat
 
 ## Try it in 5 minutes (memory only)
 
-Want only the memory, without worker agents? Needs Python 3.11+ and git.
+Want only the memory, without worker agents? Needs Python 3.11+ and git. The data folder must not be inside another git repo.
 
-1. Clone the repo: `git clone https://github.com/Eazy-K/vault-engine vault-engine`
-2. Create a data folder with sample notes: `python vault-engine/tools/graph.py init <data-folder> --profile memory --demo --yes`
-3. Wire it to your agent: `python vault-engine/tools/graph.py setup --data <data-folder> --yes`
+```
+git clone https://github.com/Eazy-K/vault-engine vault-engine
+python vault-engine/tools/graph.py init <data-folder> --profile memory --demo --yes
+```
 
-Then open your agent in a project folder and ask it something, or run a sample query yourself, for example `python vault-engine/tools/graph.py context "jobs run twice after a worker crash"` (with `VAULT_DATA` set to the data folder). Sample queries: [examples/README.md](examples/README.md).
+Your first result needs nothing else. Point `VAULT_DATA` at the data folder for this terminal only (bash: `export VAULT_DATA=<data-folder>`, PowerShell: `$env:VAULT_DATA = "<data-folder>"`) and run a sample query:
 
-The data folder must not be inside another git repo. The memory profile installs no worker agents and no orchestration rules, only the reinforce-check and git-guard hooks. For the full install, see below and [docs/agent-setup.md](docs/agent-setup.md).
+```
+python vault-engine/tools/graph.py context "jobs run twice after a worker crash"
+```
+
+So far everything stays in `<data-folder>` (its own git repo, with a commit guard hook set through that repo's `core.hooksPath`). More sample queries: [examples/README.md](examples/README.md).
+
+To let your agent use the notes in every project, connect it:
+
+```
+python vault-engine/tools/graph.py setup --data <data-folder> --yes
+python vault-engine/tools/graph.py claude-hooks --install
+```
+
+What these change outside the data folder, so you know what is on your machine afterwards:
+
+- `setup` saves two user environment variables, `VAULT_ENGINE` and `VAULT_DATA` (Windows: `setx`; macOS/Linux: a marked `# >>> vault-engine >>>` block in your shell startup file). Open a new terminal afterwards. Undo: delete the two variables (Windows: `reg delete HKCU\Environment /v VAULT_DATA /f`, same for `VAULT_ENGINE`) or delete that block. `--no-env` skips this step.
+- `setup` writes a one-line `CLAUDE.md` (`@<data-folder>/AGENTS.md`) into the folder that holds your clone, so agents started in sibling project folders find the notes. It skips that folder if it is itself a git repo or already has a `CLAUDE.md`. Undo: delete the file.
+- `claude-hooks --install` is optional. It adds three entries to `settings.json` in your Claude Code config folder (`~/.claude`): a reminder to run `reinforce` at the end of a task, a guard against force push and `--no-verify`, and a status line. Without it the memory loop still works. Undo: remove those entries from the file.
+- No worker agents, skills or orchestration rules are installed and no other file in your home folder is changed.
+
+The onboarding questions (`graph.py onboard`) are optional for the demo; `doctor` only reminds you that the profile is not filled yet. For the full install, see below and [docs/agent-setup.md](docs/agent-setup.md).
 
 ## Full install (quick start)
 

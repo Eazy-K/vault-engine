@@ -8,15 +8,36 @@ Motor herkese açıktır ve içinde kişisel bilgi yoktur. Notlarınız sizin sa
 
 ## 5 dakikada deneyin (yalnızca hafıza)
 
-Yalnızca hafıza istiyor, iş ajanları istemiyorsanız. Python 3.11+ ve git gerekir.
+Yalnızca hafıza istiyor, iş ajanları istemiyorsanız. Python 3.11+ ve git gerekir. Veri klasörü başka bir git deposunun içinde olmamalıdır.
 
-1. Depoyu klonlayın: `git clone https://github.com/Eazy-K/vault-engine vault-engine`
-2. Örnek notlarla bir veri klasörü oluşturun: `python vault-engine/tools/graph.py init <veri-klasörü> --profile memory --demo --yes`
-3. Asistanınıza bağlayın: `python vault-engine/tools/graph.py setup --data <veri-klasörü> --yes`
+```
+git clone https://github.com/Eazy-K/vault-engine vault-engine
+python vault-engine/tools/graph.py init <veri-klasörü> --profile memory --demo --yes
+```
 
-Sonra asistanınızı bir proje klasöründe açıp bir şey sorun ya da örnek bir sorguyu kendiniz çalıştırın, örneğin `python vault-engine/tools/graph.py context "jobs run twice after a worker crash"` (`VAULT_DATA` veri klasörüne ayarlı olmalı). Örnek sorgular: [examples/README.md](examples/README.md).
+İlk sonucu görmek için başka bir şey gerekmez. Yalnızca bu terminal için `VAULT_DATA` değişkenini veri klasörüne ayarlayın (bash: `export VAULT_DATA=<veri-klasörü>`, PowerShell: `$env:VAULT_DATA = "<veri-klasörü>"`) ve örnek bir sorgu çalıştırın:
 
-Veri klasörü başka bir git deposunun içinde olmamalıdır. Hafıza profili iş ajanı ve orkestrasyon kuralı kurmaz; yalnızca reinforce-check ve git-guard hook'larını kurar. Tam kurulum için aşağıya ve [docs/agent-setup.md](docs/agent-setup.md) dosyasına bakın.
+```
+python vault-engine/tools/graph.py context "jobs run twice after a worker crash"
+```
+
+Buraya kadar her şey `<veri-klasörü>` içinde kalır (kendi git deposudur; commit koruma hook'u yalnızca o deponun `core.hooksPath` ayarıyla bağlanır). Daha fazla örnek sorgu: [examples/README.md](examples/README.md).
+
+Asistanınızın notları her projede kullanması için bağlayın:
+
+```
+python vault-engine/tools/graph.py setup --data <veri-klasörü> --yes
+python vault-engine/tools/graph.py claude-hooks --install
+```
+
+Bunların veri klasörü dışında neyi değiştirdiğini bilmeniz için:
+
+- `setup` iki kullanıcı ortam değişkeni kaydeder: `VAULT_ENGINE` ve `VAULT_DATA` (Windows: `setx`; macOS/Linux: kabuk başlangıç dosyanıza `# >>> vault-engine >>>` ile işaretli bir blok). Sonrasında yeni bir terminal açın. Geri almak için iki değişkeni silin (Windows: `reg delete HKCU\Environment /v VAULT_DATA /f`, `VAULT_ENGINE` için de aynısı) ya da o bloğu silin. `--no-env` bu adımı atlar.
+- `setup`, klonunuzu barındıran klasöre tek satırlık bir `CLAUDE.md` (`@<veri-klasörü>/AGENTS.md`) yazar; böylece yan klasörlerdeki proje oturumlarında asistan notları bulur. O klasör kendisi bir git deposuysa ya da içinde zaten `CLAUDE.md` varsa atlanır. Geri almak için dosyayı silin.
+- `claude-hooks --install` isteğe bağlıdır. Claude Code ayar klasörünüzdeki (`~/.claude`) `settings.json` dosyasına üç kayıt ekler: görev bitince `reinforce` çalıştırmayı hatırlatan bir uyarı, force push ve `--no-verify` engeli ve bir durum satırı. Kurmasanız da hafıza döngüsü çalışır. Geri almak için bu kayıtları dosyadan silin.
+- İş ajanı, skill ya da orkestrasyon kuralı kurulmaz; ev klasörünüzdeki başka hiçbir dosya değişmez.
+
+Tanışma soruları (`graph.py onboard`) demo için isteğe bağlıdır; `doctor` yalnızca profilin henüz doldurulmadığını hatırlatır. Tam kurulum için aşağıya ve [docs/agent-setup.md](docs/agent-setup.md) dosyasına bakın.
 
 ## Tam kurulum (hızlı kurulum)
 

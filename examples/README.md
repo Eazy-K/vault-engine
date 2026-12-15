@@ -4,7 +4,7 @@
 
 ## Four sample queries
 
-Run them from any folder with `VAULT_DATA` pointing at your data folder (or after `setup`, with the agent's own setup).
+Run them with `VAULT_DATA` pointing at your data folder (set for this terminal as in the main README, or saved by `setup` and visible in a new terminal). The command is `python <engine>/tools/graph.py context "<query>"`, so `context "..."` below is shorthand for it.
 
 | Query | What it shows |
 |-------|---------------|
