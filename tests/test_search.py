@@ -85,6 +85,11 @@ def _http_404(url: str, body: bytes) -> urllib.error.HTTPError:
 class TestOllamaProblems(_Vault):
     def setUp(self):
         super().setUp()
+        # With `ollama` on PATH, a probe that gets no answer would start a real
+        # `ollama serve` and keep polling; run this class without autostart.
+        patcher = mock.patch.dict(os.environ, {"VAULT_OLLAMA_AUTOSTART": "0"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.note("rules", "Some rule.")
         self.calls = []
 
