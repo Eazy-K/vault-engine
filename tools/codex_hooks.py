@@ -189,6 +189,9 @@ def cmd_codex_hooks(args: argparse.Namespace) -> None:
     if getattr(args, "ack_deny", False):
         ack_deny()
         return
+    if args.install and g.install_profile_or_full() == "memory":
+        g.refuse_on_memory_profile(g.resolve_data_dir(), "codex-hooks --install",
+                                   getattr(args, "force", False))
     hooks_path = Path(args.hooks).expanduser() if args.hooks else codex_home() / "hooks.json"
     agents_dir = Path(args.agents_dir).expanduser() if args.agents_dir else codex_home() / "agents"
     agents_only = getattr(args, "agents_only", False)
@@ -721,6 +724,8 @@ def register(sub: argparse._SubParsersAction) -> None:
                         help="write hooks.json and missing worker profiles (default: dry run)")
     parser.add_argument("--agents-only", action="store_true",
                         help="leave hooks.json alone and only install/update worker profiles")
+    parser.add_argument("--force", action="store_true",
+                        help="let --install run even when the vault is on the memory profile")
     parser.add_argument("--hooks", help="hooks.json path (default: <CODEX_HOME>/hooks.json)")
     parser.add_argument("--agents-dir", help="worker directory (default: <CODEX_HOME>/agents)")
     parser.set_defaults(func=cmd_codex_hooks)

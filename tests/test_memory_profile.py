@@ -533,3 +533,90 @@ class TestOrchestrationLayer(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDirectInstallCommands(Base):
+    """`models --apply`, `codex-hooks --install` and `user-config --install` refuse a
+    memory vault unless --force is given; dry runs and the full profile are unchanged.
+    Each runs as a subprocess with HOME, CODEX_HOME and CLAUDE_CONFIG_DIR in the temp dir."""
+
+    def setUp(self):
+        super().setUp()
+        self.codex = self.home / ".codex"
+        self.claude = self.home / ".claude"
+        self.claude.mkdir()
+        self.codex.mkdir()
+        self.env = dict(os.environ)
+        for var in ("VAULT_ORCH", "VAULT_HOME"):
+            self.env.pop(var, None)
+        self.env.update({"HOME": str(self.home), "USERPROFILE": str(self.home),
+                         "CODEX_HOME": str(self.codex), "CLAUDE_CONFIG_DIR": str(self.claude)})
+
+    def run_cmd(self, data: Path, *args: str):
+        env = dict(self.env, VAULT_DATA=str(data))
+        return subprocess.run([sys.executable, str(TOOLS_DIR / "graph.py"), *args], env=env,
+                              capture_output=True, text=True, encoding="utf-8", timeout=120)
+
+    def data(self, profile: str) -> Path:
+        data = self.tmp / f"data-{profile}"
+        self.write_config(data, profile=profile)
+        return data
+
+    def commands(self):
+        settings = self.tmp / "settings.json"
+        agents = self.tmp / "claude-agents"
+        hooks = self.tmp / "hooks.json"
+        cagents = self.tmp / "codex-agents"
+        return {
+            "models": (["models", "--apply", "--settings", str(settings), "--agents-dir", str(agents)],
+                       [settings]),
+            "codex-hooks": (["codex-hooks", "--install", "--hooks", str(hooks),
+                             "--agents-dir", str(cagents)], [hooks, cagents]),
+            "codex-hooks-agents-only": (["codex-hooks", "--install", "--agents-only",
+                                         "--hooks", str(hooks), "--agents-dir", str(cagents)],
+                                        [cagents]),
+            "user-config": (["user-config", "--install", "--data", "DATA"], [self.codex / "config.toml"]),
+        }
+
+    def invoke(self, data: Path, name: str, extra=()):
+        args, written = self.commands()[name]
+        args = [str(data) if a == "DATA" else a for a in args] + list(extra)
+        return self.run_cmd(data, *args), written
+
+    def test_refuses_under_memory(self):
+        data = self.data("memory")
+        for name in self.commands():
+            with self.subTest(name):
+                res, written = self.invoke(data, name)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("memory profile", res.stderr + res.stdout)
+                self.assertIn("vault.config.json", res.stderr + res.stdout)
+                self.assertEqual(len((res.stderr + res.stdout).strip().splitlines()), 1)
+                self.assertFalse(any(p.exists() for p in written))
+
+    def test_force_installs_under_memory(self):
+        data = self.data("memory")
+        for name in self.commands():
+            with self.subTest(name):
+                res, written = self.invoke(data, name, ["--force"])
+                self.assertNotIn("memory profile", res.stderr + res.stdout)
+                self.assertTrue(any(p.exists() for p in written), res.stdout + res.stderr)
+
+    def test_unchanged_under_full(self):
+        data = self.data("full")
+        for name in self.commands():
+            with self.subTest(name):
+                res, written = self.invoke(data, name)
+                self.assertNotIn("memory profile", res.stderr + res.stdout)
+                self.assertTrue(any(p.exists() for p in written), res.stdout + res.stderr)
+
+    def test_dry_runs_work_under_memory(self):
+        data = self.data("memory")
+        res = self.run_cmd(data, "codex-hooks", "--hooks", str(self.tmp / "h.json"),
+                           "--agents-dir", str(self.tmp / "a"))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        res = self.run_cmd(data, "models", "--settings", str(self.tmp / "s.json"),
+                           "--agents-dir", str(self.tmp / "ag"))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        res = self.run_cmd(data, "user-config", "--data", str(data))
+        self.assertNotIn("memory profile", res.stderr + res.stdout)
