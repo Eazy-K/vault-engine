@@ -42,7 +42,18 @@ _spec.loader.exec_module(graph)
 sys.path.insert(0, str(TOOLS_DIR))
 import claude_hooks  # noqa: E402
 import onboarding  # noqa: E402
-import update  # noqa: E402
+
+
+class _LazyUpdate:
+    """`update` imports `schema`, which test_schema.py wants to load first so it binds
+    to that file's own graph instance; so import `update` on first use, not here."""
+
+    def __getattr__(self, name):
+        import update as real
+        return getattr(real, name)
+
+
+update = _LazyUpdate()
 
 MEMORY_ONLY_ABSENT = ("read-guard.py", "agent-guard.py", "budget-guard.py", "delegation-warn.py",
                       "context-warn.py", "subagent-log.py", "permission-request.py")
