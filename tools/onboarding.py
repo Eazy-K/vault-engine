@@ -115,14 +115,25 @@ def _append_if_missing(path: Path, line: str) -> None:
 
 # --- init ------------------------------------------------------------------------
 
-def _copy_templates(target: Path) -> tuple[list[str], list[str]]:
-    """Copy templates/ into target, never overwriting. Returns (copied, skipped)."""
+MEMORY_AGENTS_TEMPLATE = "AGENTS.memory.md"
+
+
+def _copy_templates(target: Path, profile: str = "full") -> tuple[list[str], list[str]]:
+    """Copy templates/ into target, never overwriting. Returns (copied, skipped).
+    Profile "memory" takes templates/AGENTS.memory.md as AGENTS.md (no orchestration
+    paragraph); the memory template is never copied under its own name."""
     templates = g.ENGINE / "templates"
+    memory_agents = templates / MEMORY_AGENTS_TEMPLATE
+    use_memory = profile == "memory" and memory_agents.exists()
     copied, skipped = [], []
     for src in sorted(templates.rglob("*")):
         if src.is_dir():
             continue
         rel = src.relative_to(templates)
+        if rel.as_posix() == MEMORY_AGENTS_TEMPLATE:
+            continue
+        if use_memory and rel.as_posix() == "AGENTS.md":
+            src = memory_agents
         dest = target / rel
         if dest.exists():
             skipped.append(str(rel))
@@ -188,6 +199,28 @@ def _fill_engine_ref(path: Path) -> None:
     the installed engine's release tag (or `main` off the stable channel)."""
     text = _read_text(path).replace(ENGINE_REF_PLACEHOLDER, _engine_ref())
     path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def _copy_demo_vault(target: Path) -> tuple[list[str], list[str]]:
+    """Copy <engine>/examples/demo-vault/ into target, never overwriting. Returns
+    (copied, skipped); both empty (and a one-line warning) if the folder is missing."""
+    demo = g.ENGINE / "examples" / "demo-vault"
+    if not demo.is_dir():
+        print(f"  warning: --demo: {demo} not found in this engine; no demo notes copied")
+        return [], []
+    copied, skipped = [], []
+    for src in sorted(demo.rglob("*")):
+        if src.is_dir():
+            continue
+        rel = src.relative_to(demo)
+        dest = target / rel
+        if dest.exists():
+            skipped.append(rel.as_posix())
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest)
+        copied.append(rel.as_posix())
+    return copied, skipped
 
 
 def _load_existing_config(path: Path) -> dict:
@@ -282,8 +315,9 @@ def cmd_init(args: argparse.Namespace) -> None:
                  "commits and is not already a data repo (no vault.config.json). Pass --force "
                  "if you really want to turn it into one, or pick an empty folder.")
 
+    profile = getattr(args, "profile", None) or g.read_install_profile(target)
     target.mkdir(parents=True, exist_ok=True)
-    copied, skipped = _copy_templates(target)
+    copied, skipped = _copy_templates(target, profile)
     for rel in copied:
         print(f"  created: {rel}")
     for rel in skipped:
@@ -292,6 +326,13 @@ def cmd_init(args: argparse.Namespace) -> None:
         print("  note: this data repo already existed; the files marked created came back from "
               "the templates. Delete them again if you had removed them on purpose. To set only "
               "this computer's settings, use `machine` instead of `init`.")
+
+    if getattr(args, "demo", False):
+        demo_copied, demo_skipped = _copy_demo_vault(target)
+        for rel in demo_copied:
+            print(f"  demo: {rel}")
+        for rel in demo_skipped:
+            print(f"  demo skipped (already exists): {rel}")
 
     repo_existed = enclosing is not None
     if not repo_existed:
@@ -368,6 +409,8 @@ def cmd_init(args: argparse.Namespace) -> None:
     # version wrote there; init itself never adds or overwrites that key.
     config = dict(existing)
     config["feedback"] = {"level": feedback_level, "mode": feedback_mode}
+    if getattr(args, "profile", None):
+        config["profile"] = args.profile
     if "schema" not in config:
         schema = sys.modules.get("schema")
         config["schema"] = schema.SCHEMA_VERSION if schema is not None else 1
@@ -382,6 +425,9 @@ def cmd_init(args: argparse.Namespace) -> None:
     graph_py = g.ENGINE / "tools" / "graph.py"
     print("\nNext steps:")
     print(f"  1. python \"{graph_py}\" setup --data \"{target}\"")
+    if profile == "memory":
+        print("     (profile memory: no worker agents, delegation rules or style hooks; "
+              f"`python \"{graph_py}\" claude-hooks --install` adds the memory hooks)")
     print("  2. fill in your profile with a few questions:")
     print(f"     agent: python \"{graph_py}\" onboard --questions, ask the user, then")
     print(f"            python \"{graph_py}\" onboard --answers <answers.json> --data \"{target}\"")
@@ -865,6 +911,10 @@ def _setup_user_level(data: Path) -> None:
 def cmd_setup(args: argparse.Namespace) -> None:
     data = Path(args.data).expanduser().resolve() if args.data else g.resolve_data_dir()
     interactive = _is_interactive(args)
+    no_agents = args.no_agents
+    if not no_agents and g.read_install_profile(data) == "memory":
+        no_agents = True
+        print("profile memory: skipping worker agents and skills")
 
     if not args.no_env:
         print("Environment variables:")
@@ -872,7 +922,7 @@ def cmd_setup(args: argparse.Namespace) -> None:
     if not getattr(args, "no_machine", False):
         print("Machine name:")
         _setup_machine(data, interactive)
-    if not args.no_agents:
+    if not no_agents:
         print("Claude Code subagents:")
         _setup_agents(interactive)
     if not args.no_routing:
@@ -1386,9 +1436,19 @@ def cmd_doctor(args: argparse.Namespace) -> None:
 
     claude_hooks = sys.modules.get("claude_hooks")
     models = sys.modules.get("models")
+    memory_only = g.read_install_profile(data) == "memory"
+    if memory_only:
+        check("INFO", "install profile: memory (worker agents, models, Codex hooks and "
+                      "orchestration hooks are intentionally not installed)")
     for claude_dir, source in claude_dirs.sources(data):
         settings = claude_dir / "settings.json"
         check("OK", f"Claude config dir: {claude_dir} ({source})")
+        if memory_only:
+            if claude_hooks is not None:
+                check(*claude_hooks.reinforce_check_status(settings))
+                check(*claude_hooks.git_guard_status(settings))
+                check(*claude_hooks.merge_permission_status(settings))
+            continue
         stale = stale_claude_agents(claude_dir / "agents")
         if stale:
             check("WARN", f"claude-agents out of date in {claude_dir / 'agents'}: "
@@ -1443,37 +1503,38 @@ def cmd_doctor(args: argparse.Namespace) -> None:
     except Exception:  # an unreadable folder must not hide the other checks
         pass
 
-    codex_hooks = sys.modules.get("codex_hooks")
-    codex_home = codex_hooks.codex_home() if codex_hooks is not None else None
-    if codex_home is not None and codex_home.is_dir():
-        for result in codex_hooks.statuses():
-            check(*result)
-        check(*codex_hooks.rules_status())
-
-    if codex_hooks is not None:
-        for result in codex_hooks.cli_statuses(found.get("codex")):
-            check(*result)
-
-    if codex_hooks is not None and found.get("codex"):
-        try:
-            retest = codex_hooks.deny_retest_status(found["codex"], data)
-        except Exception:  # must not hide the other checks
-            retest = None
-        if retest:
-            check(*retest)
-
-    if sys.version_info < (3, 11):
-        check("WARN", f"Python {sys.version.split()[0]}: Codex config.toml user-config items "
-                      "need Python 3.11+ (tomllib); manual: install Python 3.11 or newer")
-
-    user_config = sys.modules.get("user_config")
-    if user_config is not None and data is not None:
-        try:
-            for result in user_config.statuses(g.Paths(g.ENGINE, data)):
+    if not memory_only:
+        codex_hooks = sys.modules.get("codex_hooks")
+        codex_home = codex_hooks.codex_home() if codex_hooks is not None else None
+        if codex_home is not None and codex_home.is_dir():
+            for result in codex_hooks.statuses():
                 check(*result)
-        except Exception as exc:  # must not hide the other checks
-            check("WARN", f"user-config check failed ({exc}); manual: fix the error, "
-                          "then rerun doctor")
+            check(*codex_hooks.rules_status())
+
+        if codex_hooks is not None:
+            for result in codex_hooks.cli_statuses(found.get("codex")):
+                check(*result)
+
+        if codex_hooks is not None and found.get("codex"):
+            try:
+                retest = codex_hooks.deny_retest_status(found["codex"], data)
+            except Exception:  # must not hide the other checks
+                retest = None
+            if retest:
+                check(*retest)
+
+        if sys.version_info < (3, 11):
+            check("WARN", f"Python {sys.version.split()[0]}: Codex config.toml user-config items "
+                          "need Python 3.11+ (tomllib); manual: install Python 3.11 or newer")
+
+        user_config = sys.modules.get("user_config")
+        if user_config is not None and data is not None:
+            try:
+                for result in user_config.statuses(g.Paths(g.ENGINE, data)):
+                    check(*result)
+            except Exception as exc:  # must not hide the other checks
+                check("WARN", f"user-config check failed ({exc}); manual: fix the error, "
+                              "then rerun doctor")
 
     if data is not None:
         paths = g.Paths(g.ENGINE, data)
@@ -1872,6 +1933,11 @@ def register(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--feedback-mode", choices=FEEDBACK_MODES)
     p.add_argument("--project-root", action="append", help="repeatable")
     p.add_argument("--yes", action="store_true", help="never prompt, use defaults")
+    p.add_argument("--profile", choices=g.INSTALL_PROFILES,
+                   help="memory: graph, context, reinforce and notes only (no worker agents, "
+                        "delegation rules or style hooks); full (default): everything")
+    p.add_argument("--demo", action="store_true",
+                   help="also copy the engine's examples/demo-vault/ notes into the data repo")
     p.add_argument("--force", action="store_true",
                    help="write into a git repo that already has commits and is not a data repo")
     p.set_defaults(func=cmd_init)

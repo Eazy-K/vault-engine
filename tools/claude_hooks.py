@@ -389,27 +389,53 @@ def _merge_statusline(settings: dict) -> bool:
     return True
 
 
-def merge(settings: dict) -> tuple[dict, bool]:
-    """Merge in the agent-guard, read-guard, budget-guard, context-warn, delegation-warn and reinforce-check hooks, and (if none
-    is configured) the statusLine command, without touching any other existing hook
-    or an existing statusLine. Returns (new_settings, changed)."""
-    changed = _merge_guard(settings)
-    changed = _merge_git_guard(settings) or changed
-    changed = _merge_read_guard(settings) or changed
-    changed = _merge_budget_guard(settings) or changed
-    changed = _merge_context_warn(settings) or changed
-    changed = _merge_delegation_warn(settings) or changed
-    changed = _merge_reinforce_check(settings) or changed
-    changed = _merge_delegation_flush(settings) or changed
-    changed = _merge_subagent_log(settings) or changed
-    changed = _merge_permission_request(settings) or changed
-    changed = _merge_statusline(settings) or changed
+FULL_HOOKS = ("agent-guard", "git-guard", "read-guard", "budget-guard", "context-warn",
+              "delegation-warn", "reinforce-check", "delegation-flush", "subagent-log",
+              "permission-request", "statusline")
+# The memory profile installs only what the memory layer needs: the reminder to
+# run `reinforce`, the commit/push safety net and a statusLine (if none is set).
+MEMORY_HOOKS = ("reinforce-check", "git-guard", "statusline")
+
+
+def hooks_for_profile(profile: str | None) -> tuple[str, ...]:
+    """The hook subset `merge` installs for an install profile ("memory"/"full")."""
+    return MEMORY_HOOKS if profile == "memory" else FULL_HOOKS
+
+
+def _hook_mergers() -> dict:
+    return {
+        "agent-guard": _merge_guard, "git-guard": _merge_git_guard,
+        "read-guard": _merge_read_guard, "budget-guard": _merge_budget_guard,
+        "context-warn": _merge_context_warn, "delegation-warn": _merge_delegation_warn,
+        "reinforce-check": _merge_reinforce_check, "delegation-flush": _merge_delegation_flush,
+        "subagent-log": _merge_subagent_log, "permission-request": _merge_permission_request,
+        "statusline": _merge_statusline,
+    }
+
+
+def merge(settings: dict, hooks: tuple[str, ...] | None = None) -> tuple[dict, bool]:
+    """Merge in the engine's hooks (default: all of FULL_HOOKS; pass MEMORY_HOOKS for
+    the memory profile) and, if "statusline" is in the subset and none is configured,
+    the statusLine command, without touching any other existing hook or an existing
+    statusLine. Returns (new_settings, changed)."""
+    mergers = _hook_mergers()
+    changed = False
+    for name in (FULL_HOOKS if hooks is None else hooks):
+        changed = mergers[name](settings) or changed
     return settings, changed
 
 
-def status(settings_path: Path | None = None) -> tuple[str, str]:
-    """("OK"|"WARN", message) for `doctor`: whether the agent-guard hook is installed."""
+def status(settings_path: Path | None = None, profile: str = "full") -> tuple[str, str]:
+    """("OK"|"WARN", message) for `doctor`: whether the agent-guard hook is installed
+    (profile "memory": whether the memory hook subset, reinforce-check and git-guard,
+    is installed instead)."""
     settings_path = settings_path or default_settings()
+    if profile == "memory":
+        for fn in (reinforce_check_status, git_guard_status):
+            level, message = fn(settings_path)
+            if level != "OK":
+                return level, message
+        return "OK", f"memory hooks installed ({settings_path})"
     settings = _load(settings_path)
     hook = _find_guard_hook(settings)
     if hook is not None and hook.get("command") == _guard_command():
@@ -570,20 +596,54 @@ def reinforce_check_status(settings_path: Path | None = None) -> tuple[str, str]
                      "the agent to run reinforce when a task is finished")
 
 
+def _hook_lines(hooks: tuple[str, ...], had_statusline: bool) -> list[str]:
+    """The `matcher: ... command: ...` lines printed for the hooks in the subset."""
+    table = {
+        "agent-guard": f"  matcher: {GUARD_MATCHER}  command: {_guard_command()}",
+        "git-guard": f"  matcher: {GIT_GUARD_MATCHER}  command: {_git_guard_command()}",
+        "read-guard": f"  matcher: {READ_GUARD_MATCHER}  command: {_read_guard_command()}",
+        "budget-guard": f"  matcher: {BUDGET_GUARD_MATCHER}  command: {_budget_guard_command()}",
+        "context-warn": f"  matcher: UserPromptSubmit  command: {_context_warn_command()}",
+        "delegation-warn": f"  matcher: {DELEGATION_WARN_MATCHER}  "
+                           f"command: {_delegation_warn_command()}",
+        "reinforce-check": f"  matcher: Stop  command: {_reinforce_check_command()}",
+        "delegation-flush": f"  matcher: Stop  command: {_delegation_warn_command()}",
+        "subagent-log": f"  matcher: SubagentStop  command: {_subagent_log_command()}",
+        "permission-request": f"  matcher: PermissionRequest  "
+                              f"command: {_permission_request_command()}",
+    }
+    lines = [table[name] for name in hooks if name in table]
+    if "statusline" in hooks and not had_statusline:
+        lines.append(f"  statusLine: {_statusline_command()}")
+    return lines
+
+
+def _profile_for(args: argparse.Namespace) -> str:
+    data = getattr(args, "data", None)
+    if data:
+        return g.read_install_profile(Path(data).expanduser().resolve())
+    return g.install_profile_or_full()
+
+
 def cmd_claude_hooks(args: argparse.Namespace) -> None:
+    hooks = hooks_for_profile(_profile_for(args))
+    if hooks is MEMORY_HOOKS:
+        print("profile memory: installing only the memory hooks "
+              "(reinforce-check, git-guard, statusLine)")
     if args.settings:
-        _apply_to(Path(args.settings).expanduser(), args)
+        _apply_to(Path(args.settings).expanduser(), args, hooks)
         return
     for claude_dir in claude_dirs.targets(prompt=args.install):
-        _apply_to(claude_dir / "settings.json", args)
+        _apply_to(claude_dir / "settings.json", args, hooks)
 
 
-def _apply_to(settings_path: Path, args: argparse.Namespace) -> None:
+def _apply_to(settings_path: Path, args: argparse.Namespace,
+              hooks: tuple[str, ...] = FULL_HOOKS) -> None:
     settings = _load(settings_path)
     current = settings.get("statusLine")
     had_statusline = bool(current) and not (
         isinstance(current, dict) and STATUSLINE_MARKER in str(current.get("command", "")))
-    merged, changed = merge(settings)
+    merged, changed = merge(settings, hooks)
     perm_warn = merge_permission_status(settings_path)
     if getattr(args, "fix_permissions", False):
         changed = fix_merge_permissions(merged) or changed
@@ -596,18 +656,8 @@ def _apply_to(settings_path: Path, args: argparse.Namespace) -> None:
             print(f"up to date: {settings_path}")
         else:
             print(f"would update: {settings_path}")
-            print(f"  matcher: {GUARD_MATCHER}  command: {_guard_command()}")
-            print(f"  matcher: {READ_GUARD_MATCHER}  command: {_read_guard_command()}")
-            print(f"  matcher: {BUDGET_GUARD_MATCHER}  command: {_budget_guard_command()}")
-            print(f"  matcher: UserPromptSubmit  command: {_context_warn_command()}")
-            print(f"  matcher: {DELEGATION_WARN_MATCHER}  "
-                  f"command: {_delegation_warn_command()}")
-            print(f"  matcher: Stop  command: {_reinforce_check_command()}")
-            print(f"  matcher: Stop  command: {_delegation_warn_command()}")
-            print(f"  matcher: SubagentStop  command: {_subagent_log_command()}")
-            print(f"  matcher: PermissionRequest  command: {_permission_request_command()}")
-            if not had_statusline:
-                print(f"  statusLine: {_statusline_command()}")
+            for line in _hook_lines(hooks, had_statusline):
+                print(line)
             print("(dry run: pass --install to write it)")
         if had_statusline:
             print(f"note: statusLine already set in {settings_path}, leaving it alone")
@@ -634,18 +684,9 @@ def _apply_to(settings_path: Path, args: argparse.Namespace) -> None:
     settings_path.write_text(json.dumps(merged, indent=2, ensure_ascii=False) + "\n",
                               encoding="utf-8", newline="\n")
     print(f"  installed: {settings_path}")
-    print(f"  matcher: {GUARD_MATCHER}  command: {_guard_command()}")
-    print(f"  matcher: {READ_GUARD_MATCHER}  command: {_read_guard_command()}")
-    print(f"  matcher: {BUDGET_GUARD_MATCHER}  command: {_budget_guard_command()}")
-    print(f"  matcher: UserPromptSubmit  command: {_context_warn_command()}")
-    print(f"  matcher: {DELEGATION_WARN_MATCHER}  command: {_delegation_warn_command()}")
-    print(f"  matcher: Stop  command: {_reinforce_check_command()}")
-    print(f"  matcher: Stop  command: {_delegation_warn_command()}")
-    print(f"  matcher: SubagentStop  command: {_subagent_log_command()}")
-    print(f"  matcher: PermissionRequest  command: {_permission_request_command()}")
-    if not had_statusline:
-        print(f"  statusLine: {_statusline_command()}")
-    else:
+    for line in _hook_lines(hooks, had_statusline):
+        print(line)
+    if had_statusline and "statusline" in hooks:
         print(f"note: statusLine already set in {settings_path}, leaving it alone")
 
 
@@ -658,6 +699,9 @@ def register(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--fix-permissions", action="store_true",
                     help="also move allow rules for `gh pr merge` to deny and `git merge` to "
                          "ask (the user merges PRs; see decision 0008)")
+    p.add_argument("--data", help="data dir whose `profile` picks the hook subset "
+                                   "(default: the resolved data dir; memory installs only "
+                                   "reinforce-check, git-guard and the statusLine)")
     p.add_argument("--settings", help="settings.json path (default: settings.json in every "
                                        "registered Claude config dir, see `claude-dirs`; "
                                        "~/.claude or $CLAUDE_CONFIG_DIR)")

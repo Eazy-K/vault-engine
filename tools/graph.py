@@ -179,6 +179,32 @@ def default_paths() -> Paths:
     return Paths(ENGINE, resolve_data_dir())
 
 
+INSTALL_PROFILES = ("memory", "full")
+
+
+def read_install_profile(data: Path | None) -> str:
+    """Install profile of a data dir: "memory" (graph, context, reinforce, notes
+    only) or "full" (also the orchestration layer). Read from `profile` in
+    vault.config.json; an absent, unreadable or unknown value means "full", so
+    existing vaults behave as before. Never raises."""
+    if data is None:
+        return "full"
+    try:
+        raw = json.loads((Path(data) / "vault.config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "full"
+    value = raw.get("profile") if isinstance(raw, dict) else None
+    return value if value in INSTALL_PROFILES else "full"
+
+
+def install_profile_or_full() -> str:
+    """read_install_profile for the resolved data dir; "full" if none resolves."""
+    try:
+        return read_install_profile(resolve_data_dir())
+    except SystemExit:
+        return "full"
+
+
 OLLAMA_URL = os.environ.get("VAULT_OLLAMA_URL", "http://127.0.0.1:11434")
 try:
     OLLAMA_START_TIMEOUT = float(os.environ.get("VAULT_OLLAMA_START_TIMEOUT", "15"))
@@ -2147,22 +2173,29 @@ def cmd_query(args, content: bool) -> None:
             onboarding = sys.modules.get("onboarding")
             claude_dirs = sys.modules.get("claude_dirs")
             stale_agents = False
+            memory_only = read_install_profile(paths.data) == "memory"
             if claude_hooks is not None or models is not None:
                 dirs = claude_dirs.registered(paths.data) if claude_dirs is not None else [
                     claude_config_dir()]
                 for claude_dir in [d for d in dirs if d.is_dir()]:
                     settings = claude_dir / "settings.json"
-                    stale = claude_hooks is not None and claude_hooks.status(settings)[0] != "OK"
-                    if not stale and models is not None:
-                        result = models.status(paths.data, settings, claude_dir / "agents")
-                        stale = result is not None and result[0] != "OK"
-                    if not stale and onboarding is not None:
-                        stale = bool(onboarding.stale_claude_agents(claude_dir / "agents")
-                                     or getattr(onboarding, "stale_claude_skills", lambda d: [])(claude_dir))
+                    if claude_hooks is None:
+                        stale = False
+                    elif memory_only:
+                        stale = claude_hooks.status(settings, profile="memory")[0] != "OK"
+                    else:
+                        stale = claude_hooks.status(settings)[0] != "OK"
+                    if not memory_only:
+                        if not stale and models is not None:
+                            result = models.status(paths.data, settings, claude_dir / "agents")
+                            stale = result is not None and result[0] != "OK"
+                        if not stale and onboarding is not None:
+                            stale = bool(onboarding.stale_claude_agents(claude_dir / "agents")
+                                         or getattr(onboarding, "stale_claude_skills", lambda d: [])(claude_dir))
                     if stale:
                         stale_agents = True
                         break
-            codex_home = codex_hooks.codex_home() if codex_hooks is not None else None
+            codex_home = codex_hooks.codex_home() if codex_hooks is not None and not memory_only else None
             if codex_home is not None and codex_home.is_dir():
                 checks = codex_hooks.statuses()
                 # The model/effort line cannot be fixed by the engine; only hooks and
@@ -2175,7 +2208,7 @@ def cmd_query(args, content: bool) -> None:
                       f"date on this computer: ask the user once, then run "
                       f"{update_all_command()} (works on every channel) -->")
             user_config = sys.modules.get("user_config")
-            if user_config is not None and user_config.has_drift(paths):
+            if user_config is not None and not memory_only and user_config.has_drift(paths):
                 post.append(f"<!-- User-level Codex/Claude config differs from the vault templates: "
                       f"ask the user once, then run {update_all_command()} -->")
         except Exception:
