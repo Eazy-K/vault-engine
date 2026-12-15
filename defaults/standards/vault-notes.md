@@ -48,7 +48,7 @@ weights:
 - A note under `projects/<project>/` with `entry: true` in its frontmatter counts as an entry note too: it loads outside the budget when that project is active, with the same 5,000 character limit. Keep one project's entry notes under about 10 KB together; `lint` warns above that.
 - Sections: purpose and decisions (short), "Where we are" (at most 5 dated items, newest first), "Open work", "Next step".
 - When a sixth item arrives, move the oldest ones with the `rotate <project>` command (see Tool), never by hand. History is the raw record: append-only, loaded only when a search matches.
-- Update the status and lessons notes; if you use the orchestration layer, delegate this to a worker-low subagent (the orchestrator does not edit these notes inline).
+- Update the status and lessons notes.
 - If your section headings are not "Where we are" and "Journal", set `status_note.recent_heading` and `status_note.journal_heading` in vault.config.json.
 - "Lesson:" lines go to `<project>-lessons.md`, not to the status note: short, keyword-rich, one lesson per bullet. A lesson records what happened and what worked. It is not a rule.
 - Recipes (seeds, scripts, command sequences, edit files) live in the project repository, not in the vault; the status note gives the path only.
@@ -67,7 +67,7 @@ weights:
 - `context`, `query`: load and list context (`--seed`, `--threshold`, `--budget`, `--no-semantic`, `--no-log`)
 - `show`: shows a note's edges (`--body` prints its full text; `context` names this command for notes it left out)
 - `reinforce --task <id> [--outcome ok|partial|fail] [--rework]`, `decay`: learning. `reinforce` also runs `decay` by itself when more than 7 days have passed since this computer's last decay (the timestamp is kept per computer, not committed), so running `decay` by hand is rarely needed
-- `stats`: shows what fraction of `context` calls were closed with `reinforce`, and which notes get fetched but never used, and (when the delegation hook has logged them) how often the orchestrator did multi-call work inline
+- `stats`: shows what fraction of `context` calls were closed with `reinforce`, and which notes get fetched but never used
 - `lint`: consistency check (warns about notes with sentences over 30 words; reports an error for status/overview notes over 5,000 characters)
 - `mv <note> <new path or name>`: moves or renames a note and updates `[[links]]`, `weights` and learned edges. Don't move notes by hand.
 - `rotate <project>`: moves the oldest dated items of the status note to the history note until 5 remain, then commits those two notes (`--no-commit`, `--dry-run`). `reinforce` warns when a status note needs it.

@@ -60,6 +60,8 @@ python "$VAULT_ENGINE/tools/graph.py" codex-worker --task <id|path> --worktree <
 - Tasks from `inbox/` (see the `inbox` note): worker prompts (`codex-worker`) carry the task's `## Files` section as a separate block before the task body.
 - `worker-design` runs the task's `## Screenshots` command before reporting and `worker-design-verify` reads the PNGs; without that section the verifier answers FAIL (missing input).
 - When an orchestrator hands a task to a worker, it gives the worker only the task path.
+- When a task ends, the status and lessons notes are updated by a `worker-low` subagent; the orchestrator does not edit these notes inline.
+- `stats` also shows, when the delegation hook has logged them, how often the orchestrator did multi-call work inline.
 - `update --all` (run once the user agreed) refreshes hooks, agent files and model settings without prompts.
 
 ## Models
