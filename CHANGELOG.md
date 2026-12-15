@@ -11,6 +11,7 @@ All notable changes to vault-engine. Versions follow [SemVer](https://semver.org
 - `init --demo` copies `examples/demo-vault/` into the new data repo before the initial commit (never overwriting).
 
 ### Changed
+- With orchestration off (profile `memory` or `VAULT_ORCH=off`), notes marked `layer: orchestration` are skipped wherever they live, and a data-folder note with the same id as a marked default note (for example your own `standards/orchestration`) is skipped too, so `context` output now differs with the switch on and off in vaults that carry their own copies. Previously only the engine's default notes were skipped.
 - The orchestration paragraph moved out of the static `templates/AGENTS.md` (template revision 17, also in `AGENTS.memory.md`, so `update` offers the new text). It reaches a full-profile session with orchestration active through the core note `standards/orchestration` and the new SessionStart hook; run `update --all` once per computer to install that hook (`doctor` warns until then).
 - `standards/vault-notes.md`: the status and lessons update is delegated to `worker-low` only when the orchestration layer is in use.
 

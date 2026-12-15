@@ -485,6 +485,45 @@ class TestOrchestrationLayer(Base):
             self.assertTrue(g.notes["standards/orchestration"].core)
             self.assertEqual(g.problems, [])
 
+    def user_notes_graph(self, profile, orch=None):
+        data = self.tmp / ("u-" + (profile or "none") + (orch or ""))
+        if profile:
+            self.write_config(data, profile=profile)
+        (data / "standards").mkdir(parents=True)
+        (data / "notes").mkdir()
+        # the user's own copy of a default orchestration note, without the marker
+        (data / "standards" / "orchestration.md").write_text(
+            "---\nkeywords: [delegate]\n---\n# My orchestration\nText.\n", encoding="utf-8")
+        (data / "notes" / "my-delegation.md").write_text(
+            "---\nlayer: orchestration\nkeywords: [delegate]\n---\n# My delegation\nText.\n",
+            encoding="utf-8")
+        (data / "notes" / "linker.md").write_text(
+            "# Linker\n[[standards/orchestration]] and [[my-delegation]].\n", encoding="utf-8")
+        saved = os.environ.pop("VAULT_ORCH", None)
+        if orch:
+            os.environ["VAULT_ORCH"] = orch
+        try:
+            return graph.Graph(graph.Paths(REPO_ROOT, data))
+        finally:
+            os.environ.pop("VAULT_ORCH", None)
+            if saved is not None:
+                os.environ["VAULT_ORCH"] = saved
+
+    def test_user_overrides_and_marked_notes_skipped_when_off(self):
+        for profile, orch in (("memory", None), ("full", "off"), (None, "off")):
+            g = self.user_notes_graph(profile, orch)
+            for nid in ("standards/orchestration", "notes/my-delegation"):
+                self.assertNotIn(nid, g.notes, (profile, orch))
+            self.assertIn("notes/linker", g.notes)
+            self.assertEqual(g.problems, [], (profile, orch))
+
+    def test_user_overrides_and_marked_notes_load_when_active(self):
+        for profile in ("full", None):
+            g = self.user_notes_graph(profile)
+            self.assertEqual(g.notes["standards/orchestration"].title, "My orchestration")
+            self.assertIn("notes/my-delegation", g.notes)
+            self.assertEqual(g.problems, [])
+
     def test_missing_link_still_reported_under_memory(self):
         g = self.graph_for("memory")
         (g.paths.data / "notes" / "bad.md").write_text("# Bad\n[[nonexistent]]\n", encoding="utf-8")
