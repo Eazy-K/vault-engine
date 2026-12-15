@@ -446,5 +446,51 @@ class TestContextStaleCheck(Base):
         self.assertIn("out of date on this computer", self.hint(data))
 
 
+class TestOrchestrationLayer(Base):
+    """Default notes marked `layer: orchestration` are left out under memory."""
+
+    def graph_for(self, profile):
+        data = self.tmp / ("d-" + (profile or "none"))
+        if profile:
+            self.write_config(data, profile=profile)
+        else:
+            data.mkdir()
+        (data / "notes").mkdir()
+        (data / "notes" / "mine.md").write_text(
+            "---\nkeywords: [mine]\nlinks:\n  - \"[[orchestration]]\"\n---\n# Mine\nText.\n",
+            encoding="utf-8")
+        return graph.Graph(graph.Paths(REPO_ROOT, data))
+
+    def test_shipped_orchestration_notes_are_marked(self):
+        for name in ("orchestration", "orchestration-details"):
+            text = (REPO_ROOT / "defaults" / "standards" / f"{name}.md").read_text(encoding="utf-8")
+            self.assertIn("layer: orchestration", text)
+
+    def test_memory_drops_them_and_core(self):
+        g = self.graph_for("memory")
+        self.assertNotIn("standards/orchestration", g.notes)
+        self.assertNotIn("standards/orchestration-details", g.notes)
+        self.assertIn("standards/data-policy", g.notes)
+        core = [n for n, note in g.notes.items() if note.core]
+        self.assertEqual(core, ["standards/data-policy"])
+
+    def test_memory_has_no_broken_link_problems(self):
+        g = self.graph_for("memory")  # notes/mine.md links to the left-out note
+        self.assertEqual(g.problems, [])
+
+    def test_full_and_absent_profile_keep_them(self):
+        for profile in ("full", None):
+            g = self.graph_for(profile)
+            self.assertIn("standards/orchestration", g.notes)
+            self.assertTrue(g.notes["standards/orchestration"].core)
+            self.assertEqual(g.problems, [])
+
+    def test_missing_link_still_reported_under_memory(self):
+        g = self.graph_for("memory")
+        (g.paths.data / "notes" / "bad.md").write_text("# Bad\n[[nonexistent]]\n", encoding="utf-8")
+        g2 = graph.Graph(g.paths)
+        self.assertEqual(len(g2.problems), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

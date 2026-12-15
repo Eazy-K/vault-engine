@@ -521,7 +521,13 @@ class Note:
         return out
 
 
-def _load_notes_from(root: Path, source: str) -> dict[str, Note]:
+ORCHESTRATION_LAYER = "orchestration"  # frontmatter `layer:` value of notes only the full profile loads
+
+
+def _load_notes_from(root: Path, source: str, skip_layer: str | None = None,
+                     skipped_ids: set[str] | None = None) -> dict[str, Note]:
+    """Notes under root. A note whose frontmatter has `layer: <skip_layer>` is left
+    out (its id goes into skipped_ids when given)."""
     notes: dict[str, Note] = {}
     if not root.is_dir():
         return notes
@@ -537,6 +543,10 @@ def _load_notes_from(root: Path, source: str) -> dict[str, Note]:
         if rel.name.startswith("_"):
             continue
         meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))
+        if skip_layer and meta.get("layer") == skip_layer:
+            if skipped_ids is not None:
+                skipped_ids.add(rel.with_suffix("").as_posix())
+            continue
         heading = re.search(r"^#\s+(.+)$", body, re.M)
         note = Note(
             id=rel.with_suffix("").as_posix(),
@@ -555,10 +565,14 @@ def _load_notes_from(root: Path, source: str) -> dict[str, Note]:
     return notes
 
 
-def load_notes(data: Path, defaults: Path | None = None) -> dict[str, Note]:
+def load_notes(data: Path, defaults: Path | None = None, profile: str = "full",
+               skipped_ids: set[str] | None = None) -> dict[str, Note]:
     """Defaults (shipped generic notes) first, then data notes of the same id
-    override them, so a user can customise or replace any default note."""
-    notes = _load_notes_from(defaults, "default") if defaults is not None else {}
+    override them, so a user can customise or replace any default note. Under the
+    memory profile, default notes marked `layer: orchestration` are not loaded."""
+    skip = ORCHESTRATION_LAYER if profile == "memory" else None
+    notes = (_load_notes_from(defaults, "default", skip, skipped_ids)
+             if defaults is not None else {})
     notes.update(_load_notes_from(data, "data"))
     return notes
 
@@ -570,7 +584,9 @@ def pair(a: str, b: str) -> tuple[str, str]:
 class Graph:
     def __init__(self, paths: Paths | None = None):
         self.paths = paths or default_paths()
-        self.notes = load_notes(self.paths.data, self.paths.defaults_dir)
+        self.skipped_ids: set[str] = set()  # default notes left out by the install profile
+        self.notes = load_notes(self.paths.data, self.paths.defaults_dir,
+                                read_install_profile(self.paths.data), self.skipped_ids)
         self.problems: list[str] = []
         self.base: dict[tuple[str, str], float] = {}
         self.learned: dict[tuple[str, str], float] = {}
@@ -583,6 +599,8 @@ class Graph:
             for target, weight in note.declared_links().items():
                 resolved, error = self.resolve(target)
                 if error:
+                    if error == "missing" and self._is_skipped(target):
+                        continue  # points at a note the install profile leaves out
                     self.problems.append(f"{note.id}: [[{target}]] {error}")
                     continue
                 if resolved == note.id:
@@ -620,6 +638,11 @@ class Graph:
                 w = self.weight(a, b)
                 self.adjacency[a][b] = w
                 self.adjacency[b][a] = w
+
+    def _is_skipped(self, target: str) -> bool:
+        t = target.strip().removesuffix(".md").strip("/").casefold()
+        return any(sid.casefold() == t or sid.rsplit("/", 1)[-1].casefold() == t
+                   for sid in self.skipped_ids)
 
     def resolve(self, target: str) -> tuple[str | None, str | None]:
         t = target.strip().removesuffix(".md").strip("/")

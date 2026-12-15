@@ -1,4 +1,5 @@
 ---
+layer: orchestration
 core: true
 keywords: [subagent, orchestration, orchestrator, delegate, worker-low, worker-medium, plan, approval, scope]
 links:
