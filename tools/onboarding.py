@@ -1473,6 +1473,7 @@ def cmd_doctor(args: argparse.Namespace) -> None:
             check(*claude_hooks.reinforce_check_status(settings))
             check(*claude_hooks.subagent_log_status(settings))
             check(*claude_hooks.permission_request_status(settings))
+            check(*claude_hooks.orch_context_status(settings))
             check(*claude_hooks.git_guard_status(settings))
             check(*claude_hooks.read_guard_status(settings))
             check(*claude_hooks.budget_guard_status(settings))

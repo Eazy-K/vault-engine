@@ -14,6 +14,8 @@
   task id that was never reinforced.
 - git-guard: a PreToolUse hook (Bash) that blocks force push and --no-verify;
   blocks push/merge/branch delete for subagents.
+- orchestration-context: a SessionStart hook that injects the short orchestration
+  rule while orchestration is active (profile full and VAULT_ORCH not off).
 - permission-request: a PermissionRequest hook that allows calls matching the
   allow policy inside a git worktree, denies (and logs) a subagent's other
   calls, and leaves the main session's prompts to the user.
@@ -75,6 +77,9 @@ PERMISSION_REQUEST_MARKER = "permission-request.py"
 
 REINFORCE_CHECK_SCRIPT = g.ENGINE / "tools" / "claude-hooks" / "reinforce-check.py"
 REINFORCE_CHECK_MARKER = "reinforce-check.py"
+
+ORCH_CONTEXT_SCRIPT = g.ENGINE / "tools" / "claude-hooks" / "orchestration-context.py"
+ORCH_CONTEXT_MARKER = "orchestration-context.py"
 
 STATUSLINE_SCRIPT = g.ENGINE / "tools" / "claude-hooks" / "statusline.py"
 STATUSLINE_MARKER = "statusline.py"
@@ -144,6 +149,10 @@ def _permission_request_command() -> str:
 
 def _reinforce_check_command() -> str:
     return _command(REINFORCE_CHECK_SCRIPT)
+
+
+def _orch_context_command() -> str:
+    return _command(ORCH_CONTEXT_SCRIPT)
 
 
 def _statusline_command() -> str:
@@ -373,6 +382,12 @@ def _merge_reinforce_check(settings: dict) -> bool:
     return True
 
 
+def _merge_orch_context(settings: dict) -> bool:
+    """Merge in the orchestration-context SessionStart hook. Returns True if changed."""
+    return _merge_simple(settings, "SessionStart", ORCH_CONTEXT_MARKER,
+                         _orch_context_command())
+
+
 def _merge_statusline(settings: dict) -> bool:
     """Set statusLine to our command if none is configured yet, or refresh it if it
     is ours (a stale path or quoting). Returns True if changed; a statusLine that is
@@ -391,7 +406,7 @@ def _merge_statusline(settings: dict) -> bool:
 
 FULL_HOOKS = ("agent-guard", "git-guard", "read-guard", "budget-guard", "context-warn",
               "delegation-warn", "reinforce-check", "delegation-flush", "subagent-log",
-              "permission-request", "statusline")
+              "permission-request", "orchestration-context", "statusline")
 # The memory profile installs only what the memory layer needs: the reminder to
 # run `reinforce`, the commit/push safety net and a statusLine (if none is set).
 MEMORY_HOOKS = ("reinforce-check", "git-guard", "statusline")
@@ -409,6 +424,7 @@ def _hook_mergers() -> dict:
         "context-warn": _merge_context_warn, "delegation-warn": _merge_delegation_warn,
         "reinforce-check": _merge_reinforce_check, "delegation-flush": _merge_delegation_flush,
         "subagent-log": _merge_subagent_log, "permission-request": _merge_permission_request,
+        "orchestration-context": _merge_orch_context,
         "statusline": _merge_statusline,
     }
 
@@ -439,6 +455,9 @@ def status(settings_path: Path | None = None, profile: str = "full") -> tuple[st
     settings = _load(settings_path)
     hook = _find_guard_hook(settings)
     if hook is not None and hook.get("command") == _guard_command():
+        level, message = orch_context_status(settings_path)
+        if level != "OK":
+            return level, message
         return "OK", f"agent-guard hook installed ({settings_path})"
     return "WARN", (f"agent-guard hook not installed in {settings_path}: run "
                      f"`{g.update_all_command()}` (or `graph.py claude-hooks --install`) to stop expensive subagents")
@@ -583,6 +602,18 @@ def permission_request_status(settings_path: Path | None = None) -> tuple[str, s
                      "sessions in a worktree never stall on a permission prompt")
 
 
+def orch_context_status(settings_path: Path | None = None) -> tuple[str, str]:
+    """("OK"|"WARN", message) for `doctor`: whether the orchestration-context
+    SessionStart hook is installed."""
+    settings_path = settings_path or default_settings()
+    found = _find_entry_hook(_load(settings_path), "SessionStart", ORCH_CONTEXT_MARKER)
+    if found is not None and found[1].get("command") == _orch_context_command():
+        return "OK", f"orchestration-context hook installed ({settings_path})"
+    return "WARN", (f"orchestration-context hook not installed in {settings_path}: run "
+                     f"`{g.update_all_command()}` (or `graph.py claude-hooks --install`) so the "
+                     "orchestration rule reaches sessions that have it switched on")
+
+
 def reinforce_check_status(settings_path: Path | None = None) -> tuple[str, str]:
     """("OK"|"WARN", message) for `doctor`: whether the reinforce-check Stop hook is
     installed."""
@@ -611,6 +642,8 @@ def _hook_lines(hooks: tuple[str, ...], had_statusline: bool) -> list[str]:
         "subagent-log": f"  matcher: SubagentStop  command: {_subagent_log_command()}",
         "permission-request": f"  matcher: PermissionRequest  "
                               f"command: {_permission_request_command()}",
+        "orchestration-context": f"  matcher: SessionStart  "
+                                 f"command: {_orch_context_command()}",
     }
     lines = [table[name] for name in hooks if name in table]
     if "statusline" in hooks and not had_statusline:
@@ -692,7 +725,7 @@ def _apply_to(settings_path: Path, args: argparse.Namespace,
 
 def register(sub: argparse._SubParsersAction) -> None:
     p = sub.add_parser("claude-hooks", help="install the agent-guard, read-guard, context-warn, "
-                                             "delegation-warn, reinforce-check, subagent-log, permission-request hooks and a statusLine "
+                                             "delegation-warn, reinforce-check, subagent-log, permission-request, orchestration-context hooks and a statusLine "
                                              "into Claude Code's settings.json")
     p.add_argument("--install", action="store_true",
                     help="write the merged settings (default: dry run, print the diff)")

@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""SessionStart hook for Claude Code: injects the short orchestration rule as
+additional context while the orchestration layer is active, and nothing otherwise.
+
+The rule used to be a static paragraph in the vault's AGENTS.md, which projects
+import into every session. It lives in tools/orch_gate.py now
+(ORCHESTRATION_PARAGRAPH) so a session can leave it out: with VAULT_ORCH=off, or
+a data dir whose profile is memory, this prints nothing.
+
+Output shape is the one context-warn uses for UserPromptSubmit, with the event
+name SessionStart. Any error prints nothing and exits 0; a bug here can never
+block a session from starting."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+
+def _load_gate():
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "orch_gate.py")
+    spec = importlib.util.spec_from_file_location("orch_gate", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def main() -> None:
+    try:
+        gate = _load_gate()
+        if not gate.active():
+            return
+        text = gate.ORCHESTRATION_PARAGRAPH
+    except Exception:
+        return  # without the shared text there is nothing to inject
+    print(json.dumps({
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": text,
+        },
+    }))
+
+
+if __name__ == "__main__":
+    main()

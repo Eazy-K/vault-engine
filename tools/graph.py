@@ -37,6 +37,24 @@ from functools import lru_cache
 from itertools import combinations
 from pathlib import Path
 
+
+def _load_orch_gate():
+    """tools/orch_gate.py (the shared orchestration switch), loaded by path so this
+    works however graph.py itself was loaded (script, import, or by file location)."""
+    existing = sys.modules.get("orch_gate")
+    if existing is not None:
+        return existing
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "orch_gate", Path(__file__).resolve().with_name("orch_gate.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["orch_gate"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+orch_gate = _load_orch_gate()
+
 # Single source of the release version (SemVer; see CHANGELOG.md).
 __version__ = "0.21.0"
 
@@ -195,6 +213,12 @@ def read_install_profile(data: Path | None) -> str:
         return "full"
     value = raw.get("profile") if isinstance(raw, dict) else None
     return value if value in INSTALL_PROFILES else "full"
+
+
+def runtime_profile(data: Path | None) -> str:
+    """The profile this session behaves as: the install profile, but "memory" while
+    VAULT_ORCH is off (orchestration layer switched off for one session)."""
+    return "memory" if orch_gate.env_off() else read_install_profile(data)
 
 
 def install_profile_or_full() -> str:
@@ -586,7 +610,7 @@ class Graph:
         self.paths = paths or default_paths()
         self.skipped_ids: set[str] = set()  # default notes left out by the install profile
         self.notes = load_notes(self.paths.data, self.paths.defaults_dir,
-                                read_install_profile(self.paths.data), self.skipped_ids)
+                                runtime_profile(self.paths.data), self.skipped_ids)
         self.problems: list[str] = []
         self.base: dict[tuple[str, str], float] = {}
         self.learned: dict[tuple[str, str], float] = {}
@@ -2196,7 +2220,7 @@ def cmd_query(args, content: bool) -> None:
             onboarding = sys.modules.get("onboarding")
             claude_dirs = sys.modules.get("claude_dirs")
             stale_agents = False
-            memory_only = read_install_profile(paths.data) == "memory"
+            memory_only = runtime_profile(paths.data) == "memory"
             if claude_hooks is not None or models is not None:
                 dirs = claude_dirs.registered(paths.data) if claude_dirs is not None else [
                     claude_config_dir()]

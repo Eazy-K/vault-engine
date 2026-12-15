@@ -55,7 +55,7 @@ class _LazyUpdate:
 
 update = _LazyUpdate()
 
-MEMORY_ONLY_ABSENT = ("read-guard.py", "agent-guard.py", "budget-guard.py", "delegation-warn.py",
+MEMORY_ONLY_ABSENT = ("orchestration-context.py", "read-guard.py", "agent-guard.py", "budget-guard.py", "delegation-warn.py",
                       "context-warn.py", "subagent-log.py", "permission-request.py")
 
 
@@ -110,7 +110,7 @@ class TestInitProfile(Base):
         self.init(target)
         config = json.loads((target / "vault.config.json").read_text(encoding="utf-8"))
         self.assertNotEqual(config.get("profile"), "memory")
-        self.assertIn("**Orchestration:**", (target / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertNotIn("**Orchestration:**", (target / "AGENTS.md").read_text(encoding="utf-8"))  # moved to the SessionStart hook
         self.assertFalse((target / "AGENTS.memory.md").exists())
 
     def test_init_profile_memory(self):
@@ -128,7 +128,7 @@ class TestInitProfile(Base):
         target = self.tmp / "f2"
         self.init(target, profile="full")
         self.assertEqual(graph.read_install_profile(target), "full")
-        self.assertIn("**Orchestration:**", (target / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertNotIn("**Orchestration:**", (target / "AGENTS.md").read_text(encoding="utf-8"))  # moved to the SessionStart hook
 
     def test_rerun_without_flag_keeps_memory(self):
         target = self.tmp / "keep"
