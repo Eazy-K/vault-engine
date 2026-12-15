@@ -6,7 +6,19 @@ The engine is public and contains no personal data. Your notes live in a separat
 
 *[Türkçe için README.tr.md](README.tr.md)*
 
-## Quick start
+## Try it in 5 minutes (memory only)
+
+Want only the memory, without worker agents? Needs Python 3.11+ and git.
+
+1. Clone the repo: `git clone https://github.com/Eazy-K/vault-engine vault-engine`
+2. Create a data folder with sample notes: `python vault-engine/tools/graph.py init <data-folder> --profile memory --demo --yes`
+3. Wire it to your agent: `python vault-engine/tools/graph.py setup --data <data-folder> --yes`
+
+Then open your agent in a project folder and ask it something, or run a sample query yourself, for example `python vault-engine/tools/graph.py context "jobs run twice after a worker crash"` (with `VAULT_DATA` set to the data folder). Sample queries: [examples/README.md](examples/README.md).
+
+The data folder must not be inside another git repo. The memory profile installs no worker agents and no orchestration rules, only the reinforce-check and git-guard hooks. For the full install, see below and [docs/agent-setup.md](docs/agent-setup.md).
+
+## Full install (quick start)
 
 You need an AI coding agent installed and logged in. Paste this to it:
 
