@@ -600,6 +600,8 @@ class TestDirectInstallCommands(Base):
             with self.subTest(name):
                 res, written = self.invoke(data, name, ["--force"])
                 self.assertNotIn("memory profile", res.stderr + res.stdout)
+                if name == "user-config" and sys.version_info < (3, 11):
+                    continue  # no tomllib: the command declines to edit config.toml
                 self.assertTrue(any(p.exists() for p in written), res.stdout + res.stderr)
 
     def test_unchanged_under_full(self):
@@ -608,6 +610,8 @@ class TestDirectInstallCommands(Base):
             with self.subTest(name):
                 res, written = self.invoke(data, name)
                 self.assertNotIn("memory profile", res.stderr + res.stdout)
+                if name == "user-config" and sys.version_info < (3, 11):
+                    continue  # no tomllib: the command declines to edit config.toml
                 self.assertTrue(any(p.exists() for p in written), res.stdout + res.stderr)
 
     def test_dry_runs_work_under_memory(self):
