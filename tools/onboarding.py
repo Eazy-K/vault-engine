@@ -1510,6 +1510,7 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         if codex_home is not None and codex_home.is_dir():
             for result in codex_hooks.statuses():
                 check(*result)
+            check(*codex_hooks.trust_status())
             check(*codex_hooks.rules_status())
 
         if codex_hooks is not None:

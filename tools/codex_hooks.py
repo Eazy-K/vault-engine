@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import re
 import shlex
@@ -238,6 +239,8 @@ def cmd_codex_hooks(args: argparse.Namespace) -> None:
         hooks_path.write_text(json.dumps(merged, indent=2, ensure_ascii=False) + "\n",
                               encoding="utf-8", newline="\n")
         print(f"  installed hooks: {hooks_path}")
+        print("  note: Codex skips new or changed hooks until you approve them: "
+              "open Codex and run /hooks")
     else:
         print(f"  hooks up to date: {hooks_path}")
     installed, skipped, updated = _install_agents(agents_dir)
@@ -267,7 +270,118 @@ def hooks_status(hooks_path: Path | None = None) -> tuple[str, str]:
         if not found:
             return "WARN", (f"Codex {filename} hook missing or stale in {hooks_path}; "
                              f"run `{g.update_all_command()}` (or `graph.py codex-hooks --install`)")
-    return "OK", f"Codex hooks.json matches the engine templates (file check only; Codex trust and live firing are not verified; re-approve changed hooks with /hooks) ({hooks_path})"
+    return "OK", f"Codex hooks.json matches the engine templates (file check only; live firing is not verified; approval is checked on the next line) ({hooks_path})"
+
+# --- Codex hook trust -------------------------------------------------------------
+# Codex runs a hook only after the user approves it (`/hooks` in Codex). Approval is
+# stored in <CODEX_HOME>/config.toml as
+#   [hooks.state.'<hooks.json path>:<event, snake_case>:<group index>:<handler index>']
+#   trusted_hash = "sha256:<hex>"
+# The hash is sha256 of the compact JSON (object keys sorted, arrays in order) of
+# {event_name, matcher (only when set), hooks: [handler]}, where the handler holds
+# type, command, timeout (default 600), async (default false) and, when set,
+# commandWindows / statusMessage. Reproduced exactly for all 7 hooks of a real Codex
+# 0.177 install (the format is not documented; a future Codex may change it, in which
+# case doctor reports "differs", never a wrong OK).
+EVENT_LABELS = {"PreToolUse": "pre_tool_use", "PostToolUse": "post_tool_use",
+                "UserPromptSubmit": "user_prompt_submit", "SessionStart": "session_start",
+                "Stop": "stop", "SubagentStop": "subagent_stop"}
+
+
+def _canonical(value):
+    if isinstance(value, dict):
+        return {k: _canonical(value[k]) for k in sorted(value)}
+    if isinstance(value, list):
+        return [_canonical(v) for v in value]
+    return value
+
+
+def hook_trust_hash(event: str, entry: dict, handler: dict) -> str:
+    """The trusted_hash Codex records for one hook handler of hooks.json."""
+    spec = {"type": "command", "command": handler.get("command"),
+            "timeout": handler.get("timeout", 600), "async": bool(handler.get("async", False))}
+    for src, dst in (("commandWindows", "commandWindows"), ("statusMessage", "statusMessage")):
+        if handler.get(src) is not None:
+            spec[dst] = handler[src]
+    identity = {"event_name": EVENT_LABELS.get(event, event), "hooks": [spec]}
+    if entry.get("matcher") is not None:
+        identity["matcher"] = entry["matcher"]
+    blob = json.dumps(_canonical(identity), separators=(",", ":"), ensure_ascii=False)
+    return "sha256:" + hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _norm_key(key: str) -> str:
+    key = key.replace("\\", "/")
+    if key.startswith("//?/"):
+        key = key[4:]
+    return key.lower() if sys.platform == "win32" else key
+
+
+def _trust_entries(config_path: Path) -> dict[str, str] | None:
+    """normalized key -> trusted_hash from config.toml; None if it cannot be read."""
+    try:
+        import tomllib
+    except ImportError:
+        return None
+    if not config_path.exists():
+        return {}
+    try:
+        data = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    state = data.get("hooks", {}).get("state", {}) if isinstance(data.get("hooks"), dict) else {}
+    if not isinstance(state, dict):
+        return {}
+    return {_norm_key(k): v.get("trusted_hash") for k, v in state.items()
+            if isinstance(v, dict) and isinstance(v.get("trusted_hash"), str)}
+
+
+def untrusted_hooks(hooks_path: Path | None = None,
+                    config_path: Path | None = None) -> list[tuple[str, str]] | None:
+    """(hook file, "no trust entry" | "changed since approval") for each engine hook
+    in hooks.json that Codex has not approved; None when this cannot be determined
+    (config.toml unreadable, no tomllib, hooks.json unreadable). Hooks missing from
+    hooks.json are not listed (hooks_status reports those)."""
+    hooks_path = hooks_path or (codex_home() / "hooks.json")
+    config_path = config_path or (codex_home() / "config.toml")
+    settings = _load_json(hooks_path)
+    entries = _trust_entries(config_path)
+    if not settings or entries is None:
+        return None
+    actual = settings.get("hooks", {})
+    result: list[tuple[str, str]] = []
+    for event, filename, _matcher in HOOK_LIST:
+        groups = actual.get(event, []) if isinstance(actual, dict) else []
+        for gi, entry in enumerate(groups if isinstance(groups, list) else []):
+            handlers = entry.get("hooks", []) if isinstance(entry, dict) else []
+            for hi, handler in enumerate(handlers if isinstance(handlers, list) else []):
+                if not isinstance(handler, dict) or filename not in str(handler.get("command", "")):
+                    continue
+                key = _norm_key(f"{hooks_path}:{EVENT_LABELS[event]}:{gi}:{hi}")
+                recorded = entries.get(key)
+                if recorded is None:
+                    result.append((f"{filename} ({event})", "no trust entry"))
+                elif recorded != hook_trust_hash(event, entry, handler):
+                    result.append((f"{filename} ({event})", "changed since approval"))
+    return result
+
+
+def trust_status(hooks_path: Path | None = None,
+                 config_path: Path | None = None) -> tuple[str, str]:
+    """Doctor line for Codex's per-hook approval of the engine hooks."""
+    try:
+        missing = untrusted_hooks(hooks_path, config_path)
+    except Exception:  # a doctor line must never crash
+        missing = None
+    if missing is None:
+        return "INFO", ("Codex hook trust could not be verified (config.toml unreadable or "
+                        "Python < 3.11); approve new or changed hooks with /hooks inside Codex")
+    if missing:
+        names = ", ".join(f"{name}: {why}" for name, why in missing)
+        return "WARN", (f"Codex has not approved these engine hooks, so it skips them "
+                        f"({names}); manual: open Codex and approve them with /hooks")
+    return "OK", ("all engine Codex hooks in hooks.json are approved in config.toml "
+                  "(hash match; a Codex format change would show as 'changed')")
 
 
 def _root_toml_values(path: Path) -> dict[str, str]:

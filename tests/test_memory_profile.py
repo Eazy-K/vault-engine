@@ -384,10 +384,13 @@ class TestDoctorMemory(Base):
         (self.home / ".codex").mkdir()
         out = self.doctor(data)
         self.assertIn("install profile: memory", out)
+        # the channel line carries the git branch name, which may contain any word
+        checked = "\n".join(line for line in out.splitlines() if " channel: " not in line)
         for word in ("agent-guard", "read-guard", "budget-guard", "delegation-warn",
                      "context-warn", "subagent-log", "permission-request", "claude-agents",
-                     "claude-skills", "Codex worker", "Codex hooks.json", "Codex model"):
-            self.assertNotIn(word, out)
+                     "claude-skills", "Codex worker", "Codex hooks.json", "Codex model",
+                     "Codex has not approved", "hook trust"):
+            self.assertNotIn(word, checked)
         # the memory hooks are still checked
         self.assertIn("WARN reinforce-check hook not installed", out)
         self.assertIn("WARN git-guard hook not installed", out)
