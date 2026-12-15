@@ -11,7 +11,9 @@ classifier is tools/shell_classify.py, shared with delegation-warn.py). Verifica
 (git, gh, pytest, `graph.py ...`) and anything that writes never count.
 
 Budget: 3 by default, `VAULT_READ_BUDGET=<n>` overrides it (0 denies every read).
-`VAULT_READ_GUARD=off` disables the hook. A call from inside a subagent (stdin JSON
+`VAULT_READ_GUARD=off` disables the hook (headless `claude -p` inherits the caller's
+environment, so an exported `off` silences it there too; headless stdin carries the same
+`session_id`/`prompt_id` as interactive). A call from inside a subagent (stdin JSON
 has `agent_id`) is never counted or denied.
 
 State: one small JSON file per session in the system temp dir
