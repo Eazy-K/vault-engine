@@ -1,4 +1,5 @@
 ---
+layer: orchestration
 keywords: [subagent, subagents, orchestration, parallel, worktree, sonnet, effort, delegation, delegate, token cost, model choice, claude code, codex, spawn_agent, hooks, agent-guard]
 links:
   - "[[orchestration]]"

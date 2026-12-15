@@ -2,6 +2,18 @@
 
 All notable changes to vault-engine. Versions follow [SemVer](https://semver.org/); while the version is 0.x, minor releases may include breaking changes, listed under **Upgrade notes**. A release that raises the vault data schema says so there (`schema N`) and asks to bring every computer that shares the vault to 0.3.0 or later first: 0.1.0 and 0.2.0 have no schema check.
 
+## [Unreleased]
+
+### Added
+- Install profile `memory`: `init <data> --profile memory|full` writes `"profile"` to `vault.config.json` (absent means `full`, so existing vaults are unchanged). A memory vault gets `templates/AGENTS.memory.md` (no orchestration paragraph) as `AGENTS.md`; `setup` installs no worker agents or skills; `claude-hooks --install` installs only `reinforce-check`, `git-guard` and the statusLine; `update` skips the agents, models, Codex hooks and user-config steps; `doctor` and `context` do not warn about what the profile leaves out.
+- `VAULT_ORCH=off` switches the orchestration layer off for one session without uninstalling anything: the orchestration hooks (`agent-guard`, `budget-guard`, `read-guard`, `context-warn`, `delegation-warn`, `subagent-log`, `permission-request`) become inert, and `context`/`query` skip the `layer: orchestration` notes and stop reporting worker, model and hook drift. `git-guard`, `reinforce-check` and the statusLine keep working. The shared check is `tools/orch_gate.py`; see "Turning the orchestration layer off for one session" in `docs/commands.md`.
+- `tools/claude-hooks/orchestration-context.py`, a SessionStart hook (full profile only) that injects the short orchestration rule while orchestration is active.
+- `init --demo` copies `examples/demo-vault/` into the new data repo before the initial commit (never overwriting).
+
+### Changed
+- The orchestration paragraph moved out of the static `templates/AGENTS.md` (template revision 17, also in `AGENTS.memory.md`, so `update` offers the new text). It reaches a full-profile session with orchestration active through the core note `standards/orchestration` and the new SessionStart hook; run `update --all` once per computer to install that hook (`doctor` warns until then).
+- `standards/vault-notes.md`: the status and lessons update is delegated to `worker-low` only when the orchestration layer is in use.
+
 ## [0.21.0] - 2026-12-14
 
 ### Added

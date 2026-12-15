@@ -37,6 +37,24 @@ from functools import lru_cache
 from itertools import combinations
 from pathlib import Path
 
+
+def _load_orch_gate():
+    """tools/orch_gate.py (the shared orchestration switch), loaded by path so this
+    works however graph.py itself was loaded (script, import, or by file location)."""
+    existing = sys.modules.get("orch_gate")
+    if existing is not None:
+        return existing
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "orch_gate", Path(__file__).resolve().with_name("orch_gate.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["orch_gate"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+orch_gate = _load_orch_gate()
+
 # Single source of the release version (SemVer; see CHANGELOG.md).
 __version__ = "0.21.0"
 
@@ -177,6 +195,38 @@ class Paths:
 
 def default_paths() -> Paths:
     return Paths(ENGINE, resolve_data_dir())
+
+
+INSTALL_PROFILES = ("memory", "full")
+
+
+def read_install_profile(data: Path | None) -> str:
+    """Install profile of a data dir: "memory" (graph, context, reinforce, notes
+    only) or "full" (also the orchestration layer). Read from `profile` in
+    vault.config.json; an absent, unreadable or unknown value means "full", so
+    existing vaults behave as before. Never raises."""
+    if data is None:
+        return "full"
+    try:
+        raw = json.loads((Path(data) / "vault.config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "full"
+    value = raw.get("profile") if isinstance(raw, dict) else None
+    return value if value in INSTALL_PROFILES else "full"
+
+
+def runtime_profile(data: Path | None) -> str:
+    """The profile this session behaves as: the install profile, but "memory" while
+    VAULT_ORCH is off (orchestration layer switched off for one session)."""
+    return "memory" if orch_gate.env_off() else read_install_profile(data)
+
+
+def install_profile_or_full() -> str:
+    """read_install_profile for the resolved data dir; "full" if none resolves."""
+    try:
+        return read_install_profile(resolve_data_dir())
+    except SystemExit:
+        return "full"
 
 
 OLLAMA_URL = os.environ.get("VAULT_OLLAMA_URL", "http://127.0.0.1:11434")
@@ -495,7 +545,13 @@ class Note:
         return out
 
 
-def _load_notes_from(root: Path, source: str) -> dict[str, Note]:
+ORCHESTRATION_LAYER = "orchestration"  # frontmatter `layer:` value of notes only the full profile loads
+
+
+def _load_notes_from(root: Path, source: str, skip_layer: str | None = None,
+                     skipped_ids: set[str] | None = None) -> dict[str, Note]:
+    """Notes under root. A note whose frontmatter has `layer: <skip_layer>` is left
+    out (its id goes into skipped_ids when given)."""
     notes: dict[str, Note] = {}
     if not root.is_dir():
         return notes
@@ -511,6 +567,10 @@ def _load_notes_from(root: Path, source: str) -> dict[str, Note]:
         if rel.name.startswith("_"):
             continue
         meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))
+        if skip_layer and meta.get("layer") == skip_layer:
+            if skipped_ids is not None:
+                skipped_ids.add(rel.with_suffix("").as_posix())
+            continue
         heading = re.search(r"^#\s+(.+)$", body, re.M)
         note = Note(
             id=rel.with_suffix("").as_posix(),
@@ -529,10 +589,14 @@ def _load_notes_from(root: Path, source: str) -> dict[str, Note]:
     return notes
 
 
-def load_notes(data: Path, defaults: Path | None = None) -> dict[str, Note]:
+def load_notes(data: Path, defaults: Path | None = None, profile: str = "full",
+               skipped_ids: set[str] | None = None) -> dict[str, Note]:
     """Defaults (shipped generic notes) first, then data notes of the same id
-    override them, so a user can customise or replace any default note."""
-    notes = _load_notes_from(defaults, "default") if defaults is not None else {}
+    override them, so a user can customise or replace any default note. Under the
+    memory profile, default notes marked `layer: orchestration` are not loaded."""
+    skip = ORCHESTRATION_LAYER if profile == "memory" else None
+    notes = (_load_notes_from(defaults, "default", skip, skipped_ids)
+             if defaults is not None else {})
     notes.update(_load_notes_from(data, "data"))
     return notes
 
@@ -544,7 +608,9 @@ def pair(a: str, b: str) -> tuple[str, str]:
 class Graph:
     def __init__(self, paths: Paths | None = None):
         self.paths = paths or default_paths()
-        self.notes = load_notes(self.paths.data, self.paths.defaults_dir)
+        self.skipped_ids: set[str] = set()  # default notes left out by the install profile
+        self.notes = load_notes(self.paths.data, self.paths.defaults_dir,
+                                runtime_profile(self.paths.data), self.skipped_ids)
         self.problems: list[str] = []
         self.base: dict[tuple[str, str], float] = {}
         self.learned: dict[tuple[str, str], float] = {}
@@ -557,6 +623,8 @@ class Graph:
             for target, weight in note.declared_links().items():
                 resolved, error = self.resolve(target)
                 if error:
+                    if error == "missing" and self._is_skipped(target):
+                        continue  # points at a note the install profile leaves out
                     self.problems.append(f"{note.id}: [[{target}]] {error}")
                     continue
                 if resolved == note.id:
@@ -594,6 +662,11 @@ class Graph:
                 w = self.weight(a, b)
                 self.adjacency[a][b] = w
                 self.adjacency[b][a] = w
+
+    def _is_skipped(self, target: str) -> bool:
+        t = target.strip().removesuffix(".md").strip("/").casefold()
+        return any(sid.casefold() == t or sid.rsplit("/", 1)[-1].casefold() == t
+                   for sid in self.skipped_ids)
 
     def resolve(self, target: str) -> tuple[str | None, str | None]:
         t = target.strip().removesuffix(".md").strip("/")
@@ -2147,22 +2220,29 @@ def cmd_query(args, content: bool) -> None:
             onboarding = sys.modules.get("onboarding")
             claude_dirs = sys.modules.get("claude_dirs")
             stale_agents = False
+            memory_only = runtime_profile(paths.data) == "memory"
             if claude_hooks is not None or models is not None:
                 dirs = claude_dirs.registered(paths.data) if claude_dirs is not None else [
                     claude_config_dir()]
                 for claude_dir in [d for d in dirs if d.is_dir()]:
                     settings = claude_dir / "settings.json"
-                    stale = claude_hooks is not None and claude_hooks.status(settings)[0] != "OK"
-                    if not stale and models is not None:
-                        result = models.status(paths.data, settings, claude_dir / "agents")
-                        stale = result is not None and result[0] != "OK"
-                    if not stale and onboarding is not None:
-                        stale = bool(onboarding.stale_claude_agents(claude_dir / "agents")
-                                     or getattr(onboarding, "stale_claude_skills", lambda d: [])(claude_dir))
+                    if claude_hooks is None:
+                        stale = False
+                    elif memory_only:
+                        stale = claude_hooks.status(settings, profile="memory")[0] != "OK"
+                    else:
+                        stale = claude_hooks.status(settings)[0] != "OK"
+                    if not memory_only:
+                        if not stale and models is not None:
+                            result = models.status(paths.data, settings, claude_dir / "agents")
+                            stale = result is not None and result[0] != "OK"
+                        if not stale and onboarding is not None:
+                            stale = bool(onboarding.stale_claude_agents(claude_dir / "agents")
+                                         or getattr(onboarding, "stale_claude_skills", lambda d: [])(claude_dir))
                     if stale:
                         stale_agents = True
                         break
-            codex_home = codex_hooks.codex_home() if codex_hooks is not None else None
+            codex_home = codex_hooks.codex_home() if codex_hooks is not None and not memory_only else None
             if codex_home is not None and codex_home.is_dir():
                 checks = codex_hooks.statuses()
                 # The model/effort line cannot be fixed by the engine; only hooks and
@@ -2175,7 +2255,7 @@ def cmd_query(args, content: bool) -> None:
                       f"date on this computer: ask the user once, then run "
                       f"{update_all_command()} (works on every channel) -->")
             user_config = sys.modules.get("user_config")
-            if user_config is not None and user_config.has_drift(paths):
+            if user_config is not None and not memory_only and user_config.has_drift(paths):
                 post.append(f"<!-- User-level Codex/Claude config differs from the vault templates: "
                       f"ask the user once, then run {update_all_command()} -->")
         except Exception:

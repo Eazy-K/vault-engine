@@ -215,7 +215,25 @@ def _context_usage_warning(payload: dict) -> str | None:
     return (handoff_message if level == "handoff" else warning_message)(tokens, baseline)
 
 
+def _orchestration_active() -> bool:
+    """False when the orchestration layer is off for this session (VAULT_ORCH=off, or
+    the data dir's profile is memory): this hook then does nothing. Shares the check
+    in tools/orch_gate.py; any problem means active, i.e. the hook runs as before."""
+    try:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "orch_gate.py")
+        spec = importlib.util.spec_from_file_location("orch_gate", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return bool(module.active())
+    except Exception:
+        return True
+
+
 def main() -> None:
+    if not _orchestration_active():
+        return
     try:
         payload = json.load(sys.stdin)
         if not isinstance(payload, dict):

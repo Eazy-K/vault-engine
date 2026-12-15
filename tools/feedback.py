@@ -159,7 +159,7 @@ def _engine_version() -> str:
 def build_metrics(paths: "g.Paths") -> dict:
     """Numbers and fixed enums only -- no note ids, queries, paths or machine
     names, so this is safe to send regardless of what filtering catches."""
-    notes = g.load_notes(paths.data, paths.defaults_dir)
+    notes = g.load_notes(paths.data, paths.defaults_dir, g.runtime_profile(paths.data))
     events = g.read_usage(paths)
     contexts = [e for e in events if e.get("event") == "context"]
     reinforces = [e for e in events if e.get("event") == "reinforce"]
