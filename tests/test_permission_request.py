@@ -141,7 +141,9 @@ class TestPolicy(HookCase):
 
     def test_no_log_without_data_dir(self):
         shutil.rmtree(self.data)
-        proc = self.run_hook(self.bash("git commit -m x"))
+        # the data folder (and its machine.json) is gone, so name a folder the engine
+        # always recognises as the session's start folder
+        proc = self.run_hook(self.bash("git commit -m x"), CLAUDE_PROJECT_DIR=str(REPO_ROOT))
         self.assertEqual(self.decision(proc), "allow")
         self.assertFalse(self.data.exists())
 

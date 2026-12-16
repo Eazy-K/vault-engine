@@ -209,7 +209,8 @@ class TestOrchestrationContextHook(HookCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         hso = json.loads(proc.stdout)["hookSpecificOutput"]
         self.assertEqual(hso["hookEventName"], "SessionStart")
-        self.assertEqual(hso["additionalContext"], gate.ORCHESTRATION_PARAGRAPH)
+        self.assertEqual(hso["additionalContext"], gate.ORCHESTRATION_PARAGRAPH
+                         + f" If `{self.data / 'AGENTS.md'}` is not in your context, read it first.")
         self.assertTrue(hso["additionalContext"].startswith("**Orchestration:**"))
 
     def test_emits_nothing_when_off_or_memory(self):

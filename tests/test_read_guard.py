@@ -28,6 +28,11 @@ class TestReadGuard(unittest.TestCase):
             self.env.pop(k, None)
         for k in ("TMPDIR", "TEMP", "TMP"):
             self.env[k] = str(self.data)
+        # payload `cwd` values are made-up folders; the session's start folder (what
+        # Claude exports as CLAUDE_PROJECT_DIR) is a recognised temp folder
+        _isolation.recognise_folders(self.data, self.data)
+        self.env["VAULT_DATA"] = str(self.data)
+        self.env["CLAUDE_PROJECT_DIR"] = str(self.data)
 
     def run_hook(self, payload, env_extra=None):
         env = dict(self.env)
