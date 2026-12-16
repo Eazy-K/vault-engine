@@ -27,6 +27,11 @@ spec.loader.exec_module(graph)
 sys.path.insert(0, str(TOOLS_DIR))
 import codex_hooks  # noqa: E402
 
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10: doctor can only say INFO (unverifiable)
+    tomllib = None
+
 
 def toml_key(hooks_path: Path, event: str, gi: int, hi: int) -> str:
     return f"{hooks_path}:{codex_hooks.EVENT_LABELS[event]}:{gi}:{hi}"
@@ -61,11 +66,13 @@ class TestCodexHookTrust(unittest.TestCase):
     def status(self):
         return codex_hooks.trust_status(self.hooks, self.config)
 
+    @unittest.skipIf(tomllib is None, "tomllib needs Python 3.11+")
     def test_all_trusted_is_ok(self):
         self.config.write_text(self.trust_lines(), encoding="utf-8")
         level, message = self.status()
         self.assertEqual(level, "OK", message)
 
+    @unittest.skipIf(tomllib is None, "tomllib needs Python 3.11+")
     def test_unapproved_hook_warns_with_name_and_fix(self):
         self.config.write_text(self.trust_lines(skip=("orchestration-context.py",)),
                                encoding="utf-8")
@@ -75,6 +82,7 @@ class TestCodexHookTrust(unittest.TestCase):
         self.assertIn("/hooks", message)
         self.assertNotIn("git-guard.py", message)
 
+    @unittest.skipIf(tomllib is None, "tomllib needs Python 3.11+")
     def test_changed_hook_warns(self):
         self.config.write_text(self.trust_lines(tamper=("git-guard.py",)), encoding="utf-8")
         level, message = self.status()
@@ -82,6 +90,7 @@ class TestCodexHookTrust(unittest.TestCase):
         self.assertIn("git-guard.py", message)
         self.assertIn("changed since approval", message)
 
+    @unittest.skipIf(tomllib is None, "tomllib needs Python 3.11+")
     def test_missing_state_or_config_warns_not_ok(self):
         self.assertEqual(self.status()[0], "WARN")  # no config.toml at all
         self.config.write_text('model = "x"\n', encoding="utf-8")
