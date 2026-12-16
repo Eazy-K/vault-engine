@@ -336,34 +336,50 @@ End with a short, plain-language summary covering:
   leftovers of an earlier full install (`doctor` lists those).
   1. Remove the hook entries first. In `settings.json` of every Claude config dir
      (`~/.claude`, `$CLAUDE_CONFIG_DIR`; `claude-dirs` lists them), delete each hook whose
-     `command` contains `tools/claude-hooks/` followed by one of: `reinforce-check.py`
+     `command` contains `claude-hooks/` followed by one of: `reinforce-check.py`
      (memory), `git-guard.py` (memory), `agent-guard.py`, `read-guard.py`, `budget-guard.py`,
      `context-warn.py`, `delegation-warn.py` (two entries: PostToolUse and Stop),
      `subagent-log.py`, `permission-request.py`, `orchestration-context.py`; and the
-     `statusLine` if its command contains `statusline.py` (memory). Keep the user's own hooks.
-     `models --apply` also set `model` and `effortLevel` there: leave them if the user likes
-     that model. In `~/.codex/hooks.json` (`$CODEX_HOME`) delete the hooks whose command
-     contains `tools/codex-hooks/`: `context-warn.py`, `agent-guard.py`,
-     `delegation-warn.py` (PostToolUse and Stop), `git-guard.py`, `subagent-log.py`,
-     `orchestration-context.py`. The installers kept dated backups next to those files
-     (`settings.json.bak-<date>`, `hooks.json.bak-<date>`); restoring one also works.
+     `statusLine` object if its command contains `statusline.py` (memory). Keep the user's own
+     hooks. `claude-hooks --install` writes these commands with forward slashes on every OS
+     (`C:/…/tools/claude-hooks/git-guard.py` on Windows). `models --apply` also set `model` and
+     `effortLevel` there: leave them if the user likes that model. In `~/.codex/hooks.json`
+     (`$CODEX_HOME`) delete the hooks whose command contains `codex-hooks` followed by a slash
+     or a backslash and then one of: `context-warn.py`, `agent-guard.py`, `delegation-warn.py`
+     (PostToolUse and Stop), `git-guard.py`, `subagent-log.py`, `orchestration-context.py` (7
+     entries in a full install). `codex-hooks --install` writes the path in the OS style:
+     on Windows with backslashes (`…\tools\codex-hooks\git-guard.py`, shown doubled, `\\`, inside
+     the JSON file), so a search for `tools/codex-hooks/` would find nothing there. When that
+     leaves `hooks.json` as `{"hooks": {}}`, delete the file. The installers kept dated backups
+     next to those files (`settings.json.bak-<date>`, `hooks.json.bak-<date>`); restoring one
+     also works.
   2. Delete the engine's worker files. In every Claude config dir: the agent files
      `agents/worker-advisor.md`, `worker-design.md`, `worker-design-verify.md`,
      `worker-low.md`, `worker-medium.md`, `worker-verify.md`, `worker-viewer.md` (and an old
      `worker-codex.md`), and the skill folder `skills/codex-worker/`; rename a `worker-*.md.bak`
      back if `setup` in a terminal made one. In `~/.codex/agents/`: `worker-low.toml`,
      `worker-medium.toml`, `worker-viewer.toml`. (Full install only.)
-  3. If `user-config --install` was run: in `~/.codex/config.toml` delete the text between
-     `# vault-engine:begin` and `# vault-engine:end` inside `developer_instructions` (the vault
-     pointer line and the test-output rule; with the `tool_output_token_limit` line the
-     engine added, if the user wants it gone); the same markers in `~/.codex/rules/default.rules`;
-     and `<!-- vault-engine:begin -->` ... `<!-- vault-engine:end -->` blocks it wrote into
-     `AGENTS.md` or `CLAUDE.md` in the data folder's parent folder (only if the vault ships `config/workspace/` templates).
-     The `*.bak` copies it made are the files as they were before.
+  3. If `user-config --install` (or `update --all`) was run, undo what it wrote. In
+     `~/.codex/config.toml` (the user's own file: never delete it): the block between
+     `# vault-engine:begin` and `# vault-engine:end` inside `developer_instructions`; if only
+     that block was inside, delete the whole `developer_instructions` entry, otherwise an empty
+     `developer_instructions = '''...'''` wrapper stays (harmless, untidy). Also delete the
+     line `tool_output_token_limit = 3000` when the user never set that value themselves, and
+     any other key the vault's own `config/codex/config.toml` fragment put there (only if the
+     vault has one). The `trusted_hash` entries Codex recorded when the user approved hooks
+     (under `[hooks.state…]`) are Codex's own and may stay. In `~/.codex/rules/default.rules`
+     (only if the vault ships `config/codex/default.rules`): delete the same marked block, and
+     the file if nothing else is in it. In the data folder's parent folder, `AGENTS.md` and
+     `CLAUDE.md` (only if the vault ships `config/workspace/` templates): delete the block from
+     `<!-- vault-engine:begin -->` to `<!-- vault-engine:end -->`, and the file if nothing else
+     is in it. In each Claude `settings.json` (only if the vault ships `config/claude/settings.json`):
+     the keys of that file were merged into the user's own; remove them by hand. The `*.bak`
+     copies made before each write are the files as they were before.
   4. Remove the routing lines. Delete `<projects folder>/CLAUDE.md` if it only has the
      `@…/AGENTS.md` line Step 6 wrote; otherwise remove just that line. With `--user-level`:
-     remove the vault line (`@…/AGENTS.md`) from `~/.claude/CLAUDE.md` and the line
-     "Context and rules are in …/AGENTS.md" from `~/.codex/AGENTS.md`.
+     remove the vault line (`@…/AGENTS.md`) from `CLAUDE.md` in every Claude config dir and the
+     line "Context and rules are in …/AGENTS.md" from `~/.codex/AGENTS.md`; delete either file if
+     it is then empty (the engine creates it when it is missing).
   5. Remove the environment variables. Windows:
      `reg delete HKCU\Environment /v VAULT_ENGINE /f` and the same with `VAULT_DATA`
      (in Git Bash: `MSYS_NO_PATHCONV=1 reg delete 'HKCU\Environment' /v VAULT_ENGINE /f`);

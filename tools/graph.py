@@ -904,13 +904,34 @@ def commit_own_files(repo: Path, files: list[str], message: str) -> tuple[str, s
         return "unchanged", ""
     if _repo_busy(repo):
         return "skipped", "a merge or rebase is in progress in the data repo"
+    staged_before = set(_git_in(repo, "diff", "--cached", "--name-only", "--", *changed)
+                        .stdout.splitlines())
     add = _git_in(repo, "add", "--", *changed)
     if add.returncode != 0:
-        return "failed", f"git add failed: {add.stderr.strip()}"
+        return "failed", f"git add failed: {_one_line(add.stderr or add.stdout)}"
     done = _git_in(repo, "commit", "-q", "--only", "-m", message, "--", *changed)
     if done.returncode != 0:
-        return "failed", f"git commit failed: {(done.stderr or done.stdout).strip()}"
+        # Leave the index as it was found: unstage only what this call staged.
+        fresh = [f for f in changed if f not in staged_before]
+        if fresh:
+            _git_in(repo, "reset", "-q", "HEAD", "--", *fresh)
+        return "failed", f"git commit failed: {_commit_reason(done.stderr or done.stdout)}"
     return "committed", message
+
+
+def _one_line(text: str) -> str:
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if line and not line.startswith("hint:"):
+            return line[:200]
+    return "no details from git"
+
+
+def _commit_reason(text: str) -> str:
+    low = (text or "").lower()
+    if "tell me who you are" in low or "empty ident" in low or "unable to auto-detect" in low:
+        return "git has no user.name / user.email set"
+    return _one_line(text)
 
 
 def report_commit(repo: Path, files: list[str], outcome: tuple[str, str],

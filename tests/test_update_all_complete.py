@@ -485,7 +485,8 @@ class TestDoctorWarnsNameUpdateAll(UpdateAllCase):
             self.assertNotIn("user-config --install", msg)
 
     def test_install_hint_and_standalone_command_are_unchanged(self):
-        self.assertEqual(uc.INSTALL_HINT, 'python "$VAULT_ENGINE/tools/graph.py" user-config --install')
+        self.assertEqual(uc.install_hint(), f'python "{uc.g.ENGINE / "tools" / "graph.py"}" user-config --install')
+        self.assertNotIn("$VAULT_ENGINE", uc.install_hint())
         self.put_sources()
         buf = StringIO()
         with redirect_stdout(buf), self.assertRaises(SystemExit) as cm:

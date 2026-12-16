@@ -45,7 +45,6 @@ except ImportError:  # Python 3.10: no TOML parser, so config.toml is left alone
 
 BEGIN = "# vault-engine:begin"
 END = "# vault-engine:end"
-INSTALL_HINT = 'python "$VAULT_ENGINE/tools/graph.py" user-config --install'
 KEY = "developer_instructions"
 INSTRUCTIONS_SRC = "config/codex/developer-instructions.md"
 # Stable markers of the orchestration rule text (first line of
@@ -106,11 +105,15 @@ def legacy_rules_override(paths: g.Paths) -> Path | None:
     return None
 
 
+def install_hint() -> str:
+    return f'python "{g.ENGINE / "tools" / "graph.py"}" user-config --install'
+
+
 def legacy_rules_message(path: Path) -> str:
     return (f"{path} still holds the orchestration rules: they go into Codex's "
             f"developer_instructions, which is always on (even with VAULT_ORCH=off or the "
             f"memory profile), and the SessionStart hook delivers them a second time; "
-            f"remove that block from the file, then run `{INSTALL_HINT}`")
+            f"remove that block from the file, then run `{install_hint()}`")
 
 
 def warn_if_legacy_rules(paths: g.Paths, installed_names) -> None:
@@ -865,7 +868,7 @@ def cmd_user_config(args: argparse.Namespace) -> None:
             print(f"OK   {item.name} ({item.target})")
         else:
             drift = True
-            detail = item.message or f"differs from the config template; run: {INSTALL_HINT}"
+            detail = item.message or f"differs from the config template; run: {install_hint()}"
             print(f"WARN {item.name} ({item.target}): {detail}")
     sys.exit(1 if drift else 0)
 
