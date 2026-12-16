@@ -69,7 +69,7 @@ def move_note(paths: g.Paths, source: str, dest: str) -> dict:
     graph = g.Graph(paths)
     old, error = graph.resolve(source)
     if error:
-        raise ValueError(f"[[{source}]] {error}")
+        raise ValueError(graph.not_found(source, error))
     if graph.notes[old].source != "data":
         raise ValueError(f"{old} ships with the engine; copy it into the data folder instead")
     new = _note_id(dest)

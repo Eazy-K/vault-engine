@@ -103,7 +103,7 @@ def load_task(ref: str) -> tuple[str, str]:
         raise WorkerError(f"cannot open the vault graph: {exc}")
     nid, error = graph.resolve(ref)
     if error:
-        raise WorkerError(f"[[{ref}]] {error}")
+        raise WorkerError(graph.not_found(ref, error))
     return nid, graph.notes[nid].body
 
 

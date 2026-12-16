@@ -164,7 +164,7 @@ def _task_body(ref: str) -> str:
     graph = g.Graph()
     nid, error = graph.resolve(ref)
     if error:
-        sys.exit(f"[[{ref}]] {error}")
+        sys.exit(graph.not_found(ref, error))
     return graph.notes[nid].body
 
 
