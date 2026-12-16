@@ -204,10 +204,11 @@ def decide(payload: dict) -> dict | None:
     return None
 
 
-def _orchestration_active() -> bool:
-    """False when the orchestration layer is off for this session (VAULT_ORCH=off, or
-    the data dir's profile is memory): this hook then does nothing. Shares the check
-    in tools/orch_gate.py; any problem means active, i.e. the hook runs as before."""
+def _orchestration_active(payload=None) -> bool:
+    """False when the orchestration layer is off for this session (VAULT_ORCH=off, the
+    data dir's profile is memory, or the session started in a folder the engine does
+    not recognise): this hook then does nothing. Shares the check in
+    tools/orch_gate.py; any problem means active, i.e. the hook runs as before."""
     try:
         import importlib.util
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -215,18 +216,18 @@ def _orchestration_active() -> bool:
         spec = importlib.util.spec_from_file_location("orch_gate", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        return bool(module.active())
+        return bool(module.active(start=module.claude_start(payload)))
     except Exception:
         return True
 
 
 def main() -> None:
-    if not _orchestration_active():
-        return
     try:
         raw = sys.stdin.read()
         payload = json.loads(raw) if raw.strip() else {}
         if not isinstance(payload, dict):
+            return
+        if not _orchestration_active(payload):
             return
         out = decide(payload)
         if out:

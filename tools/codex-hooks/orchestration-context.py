@@ -108,18 +108,18 @@ def _rule_text(data) -> str:
 
 def main() -> None:
     try:
-        gate = None
-        try:
-            gate = _load_gate()
-            active = bool(gate.active())
-        except Exception:
-            active = True  # fail-safe: a broken gate means the layer is active
-        if not active:
-            return
         try:
             payload = json.load(sys.stdin)
         except (OSError, UnicodeError, ValueError):
             payload = {}
+        gate = None
+        try:
+            gate = _load_gate()
+            active = bool(gate.active(start=gate.codex_start(payload)))
+        except Exception:
+            active = True  # fail-safe: a broken gate means the layer is active
+        if not active:
+            return
         if isinstance(payload, dict) and (
                 payload.get("agent_id") or _is_subagent_rollout(payload.get("transcript_path"))):
             return

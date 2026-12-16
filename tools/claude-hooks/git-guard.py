@@ -13,6 +13,9 @@ Values of -m/-F/-C/-c/... are skipped, so a message text never trips it.
 When the hook input carries a non-empty `agent_type` (the call comes from a
 subagent), it also denies any `git push`, `git merge`, `gh pr merge`, `git branch`
 with -d/-D/--delete and `git worktree remove`; the orchestrator does those.
+That ban is an orchestration rule: it applies only when the session started in a
+folder the engine recognises (orch_gate.in_scope); the force-push and --no-verify
+blocks apply in every folder.
 
 Same JSON contract as agent-guard.py: deny = hookSpecificOutput JSON on stdout,
 exit 0. Fails open on any error; `VAULT_GIT_GUARD=off` disables it. The Codex
@@ -231,6 +234,23 @@ def log_block(event_name: str, payload: dict, agent: str = "claude", **fields) -
         pass
 
 
+def _subagent_ban_applies(payload: dict) -> bool:
+    """The sub-agent push/merge/branch-delete ban is an orchestration rule, so it only
+    applies in a session that started in a folder the engine recognises (see
+    tools/orch_gate.py in_scope). Force push and --no-verify blocks do not depend on
+    this. Any problem counts as in scope, i.e. the ban stays."""
+    try:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "orch_gate.py")
+        spec = importlib.util.spec_from_file_location("orch_gate", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return bool(module.in_scope(module.claude_start(payload)))
+    except Exception:
+        return True
+
+
 def main() -> None:
     try:
         if os.environ.get("VAULT_GIT_GUARD") == "off":
@@ -239,6 +259,8 @@ def main() -> None:
         payload = json.loads(raw) if raw.strip() else {}
         command = command_of(payload, ("Bash",))
         agent_type = payload.get("agent_type") if isinstance(payload, dict) else None
+        if agent_type and command and not _subagent_ban_applies(payload):
+            agent_type = None  # outside the engine's folders only the force/--no-verify blocks stay
         reason = decide(command, agent_type) if command else None
         if reason:
             print(deny_json(reason))

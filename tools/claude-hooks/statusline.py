@@ -19,7 +19,9 @@ segments, joined by " │ ", omitting any segment whose data is missing:
    session (its output's `reinforce --task <id>` line is found in a
    tool_result of the main transcript; the latest id wins), else
    "vault ✗". Subagent transcripts do not count. Omitted when
-   transcript_path is missing.
+   transcript_path is missing, and when the session started in a folder the
+   engine does not recognise (workspace.project_dir outside every project
+   root; the other segments stay).
 4. Context window usage: context_window.current_usage (input_tokens +
    cache_creation_input_tokens + cache_read_input_tokens +
    output_tokens), context_window.context_window_size and
@@ -47,6 +49,7 @@ from __future__ import annotations
 import json
 import os
 import hashlib
+import importlib.util
 import re
 import subprocess
 import sys
@@ -407,12 +410,29 @@ def model_shares_segment(scan: dict) -> str | None:
         return None
 
 
+def in_vault_scope(data: dict) -> bool:
+    """False when the session started in a folder the engine does not recognise
+    (tools/orch_gate.py in_scope, from stdin workspace.project_dir). A missing
+    project_dir, an unreadable gate or any error counts as in scope."""
+    try:
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "orch_gate.py")
+        spec = importlib.util.spec_from_file_location("orch_gate", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return bool(module.in_scope(module.statusline_start(data)))
+    except Exception:
+        return True
+
+
 def format_line(data: dict, settings_path: str | None = None) -> str:
     try:
         scan = session_scan(data)
         vault, shares = vault_segment(scan), model_shares_segment(scan)
     except Exception:
         vault = shares = None
+    if not in_vault_scope(data):
+        vault = None  # outside the engine's folders only the vault section is dropped
     segments = [
         model_segment(data, settings_path),
         folder_segment(data),
