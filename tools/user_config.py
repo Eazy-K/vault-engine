@@ -53,6 +53,8 @@ INSTRUCTIONS_SRC = "config/codex/developer-instructions.md"
 # data-repo copy of developer-instructions.md that still holds the rules matches.
 RULE_HEADING = "Orchestration rules (Codex adapter of the core orchestration note)"
 RULE_PHRASES = ("worker-low", "spawn_agent")
+# Item names that carry the developer_instructions block (alone, or merged with the config fragment)
+INSTRUCTION_ITEMS = ("codex developer_instructions", "codex config.toml")
 RULES_SRC = "config/codex/default.rules"
 SETTINGS_SRC = "config/claude/settings.json"
 CONFIG_SRC = "config/codex/config.toml"
@@ -114,7 +116,7 @@ def legacy_rules_message(path: Path) -> str:
 def warn_if_legacy_rules(paths: g.Paths, installed_names) -> None:
     """Install-time one-liner: only when the codex developer_instructions block was just
     installed from such a file. The user's file is never rewritten."""
-    if any(n == "codex developer_instructions" for n in installed_names):
+    if any(n in INSTRUCTION_ITEMS for n in installed_names):
         path = legacy_rules_override(paths)
         if path is not None:
             print(f"WARN {legacy_rules_message(path)}")
@@ -827,8 +829,7 @@ def statuses(paths: g.Paths) -> list[tuple[str, str]]:
             out.append(("WARN", f"{item.name}: {detail} ({item.target}); run: {g.update_all_command()}"))
         else:
             out.append(("WARN", f"{item.name}: {item.message}"))
-    legacy = legacy_rules_override(paths) if any(
-        i.name == "codex developer_instructions" for i in items) else None
+    legacy = legacy_rules_override(paths) if any(i.name in INSTRUCTION_ITEMS for i in items) else None
     if legacy is not None:
         out.append(("WARN", legacy_rules_message(legacy)))
     return out

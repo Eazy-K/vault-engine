@@ -504,6 +504,40 @@ class TestProjectSeedingAndHint(unittest.TestCase):
         self.assertIn("hooks, model or worker settings are out of date on this computer", output)
         self.assertIn("update --all", output)
 
+    def _agents_dir_with(self, content: str) -> Path:
+        claude_dir = self.tmp / "claude-home" / ".claude"
+        (claude_dir / "agents").mkdir(parents=True)
+        (claude_dir / "agents" / "worker-low.md").write_text(content, encoding="utf-8")
+        self._claude_dir = claude_dir
+        return claude_dir / "agents"
+
+    def _context_with_real_agent_checks(self, agents_dir: Path, shipped: set) -> str:
+        import onboarding as real
+        fake_hooks = types.SimpleNamespace(
+            status=lambda settings_path=None: ("OK", "agent-guard hook installed"))
+        fake_onboarding = types.SimpleNamespace(
+            stale_claude_agents=lambda d: ["worker-low.md"],
+            edited_claude_agents=real.edited_claude_agents,
+            refreshable_claude_agents=lambda d: [
+                n for n in ["worker-low.md"]
+                if n not in real.edited_claude_agents(d)])
+        with mock.patch.object(real, "_shipped_blob_ids", return_value=shipped):
+            return self._run_context_with_modules(claude_hooks=fake_hooks,
+                                                  onboarding=fake_onboarding)
+
+    def test_edited_worker_file_does_not_trigger_the_update_hint(self):
+        agents = self._agents_dir_with("my own worker\n")
+        output = self._context_with_real_agent_checks(agents, shipped=set())
+        self.assertNotIn("out of date on this computer", output)
+
+    def test_stale_shipped_worker_file_still_triggers_the_update_hint(self):
+        import onboarding as real
+        agents = self._agents_dir_with("an earlier shipped worker\n")
+        old = real._blob_id((agents / "worker-low.md").read_bytes())
+        output = self._context_with_real_agent_checks(agents, shipped={old})
+        self.assertIn("out of date on this computer", output)
+        self.assertIn("update --all", output)
+
     def test_hint_is_the_single_update_command_on_every_channel(self):
         claude_dir = self.tmp / "claude-home" / ".claude"
         claude_dir.mkdir(parents=True)

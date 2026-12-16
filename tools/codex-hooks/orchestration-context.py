@@ -12,6 +12,10 @@ instructions (developer_instructions) stay.
 
 Output shape is the documented Codex one (SessionStart,
 hookSpecificOutput.additionalContext; same shape as the UserPromptSubmit hook).
+On a resume whose rollout already holds the rule nothing is injected again (every
+resume would otherwise add one more copy to the history); startup, clear and compact
+always inject (compact rewrote the history), and so does a resume whose history lacks
+the rule (the session started with the layer off) or whose rollout cannot be read.
 Spawned subagents are skipped (detected from the rollout's first record, like the
 other Codex hooks): workers must not be told to delegate. Any error prints nothing
 and exits 0; a bug here can never block a session from starting."""
@@ -49,6 +53,41 @@ def _is_subagent_rollout(raw) -> bool:
     source = meta.get("source")
     return bool(meta.get("parent_thread_id")
                 or (isinstance(source, dict) and source.get("subagent")))
+
+
+SCAN_CHUNK = 1 << 20
+SCAN_LIMIT = 64 << 20  # bytes of the rollout looked at; beyond that the rule is injected again
+
+
+def _history_has_rule(raw, text: str) -> bool:
+    """True only when the rollout at `raw` is readable and holds the rule's first line (as
+    written to the JSONL, either escape style). Streams the file in chunks up to
+    SCAN_LIMIT; any doubt (no path, unreadable, marker not found) is False, so the rule
+    is injected rather than lost."""
+    if not isinstance(raw, str) or not raw:
+        return False
+    first = next((l.strip() for l in text.splitlines() if l.strip()), "")
+    if not first:
+        return False
+    markers = {first.encode("utf-8")}
+    for ascii_only in (True, False):
+        markers.add(json.dumps(first, ensure_ascii=ascii_only)[1:-1].encode("utf-8"))
+    keep = max(len(m) for m in markers) - 1
+    try:
+        with open(raw, "rb") as stream:
+            tail, seen = b"", 0
+            while seen < SCAN_LIMIT:
+                chunk = stream.read(SCAN_CHUNK)
+                if not chunk:
+                    return False
+                seen += len(chunk)
+                window = tail + chunk
+                if any(m in window for m in markers):
+                    return True
+                tail = window[-keep:] if keep else b""
+    except OSError:
+        return False
+    return False
 
 
 def _rule_text(data) -> str:
@@ -93,6 +132,12 @@ def main() -> None:
         return
     if not text:
         return
+    try:
+        if (isinstance(payload, dict) and payload.get("source") == "resume"
+                and _history_has_rule(payload.get("transcript_path"), text)):
+            return
+    except Exception:
+        pass  # cannot tell: inject
     print(json.dumps({
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",

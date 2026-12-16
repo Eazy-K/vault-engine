@@ -42,6 +42,8 @@ def read_profile(data) -> str:
     except (OSError, ValueError):
         return "full"
     value = raw.get("profile") if isinstance(raw, dict) else None
+    # same normalisation as graph.read_install_profile: " MEMORY " is memory
+    value = value.strip().lower() if isinstance(value, str) else None
     return value if value in INSTALL_PROFILES else "full"
 
 
