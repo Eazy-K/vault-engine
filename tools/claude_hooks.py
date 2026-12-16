@@ -412,6 +412,30 @@ FULL_HOOKS = ("agent-guard", "git-guard", "read-guard", "budget-guard", "context
 MEMORY_HOOKS = ("reinforce-check", "git-guard", "statusline")
 
 
+# Hooks the full profile adds on top of MEMORY_HOOKS: (name, event, marker). `doctor`
+# lists these under the memory profile as leftovers of an earlier full install. The
+# markers are the ones the installer's own matcher (_find_entry_hook) uses.
+ORCHESTRATION_HOOKS = (
+    ("agent-guard", "PreToolUse", GUARD_MARKER),
+    ("read-guard", "PreToolUse", READ_GUARD_MARKER),
+    ("budget-guard", "PreToolUse", BUDGET_GUARD_MARKER),
+    ("context-warn", "UserPromptSubmit", CONTEXT_WARN_MARKER),
+    ("delegation-warn", "PostToolUse", DELEGATION_WARN_MARKER),
+    ("delegation-warn", "Stop", DELEGATION_WARN_MARKER),
+    ("subagent-log", "SubagentStop", SUBAGENT_LOG_MARKER),
+    ("permission-request", "PermissionRequest", PERMISSION_REQUEST_MARKER),
+    ("orchestration-context", "SessionStart", ORCH_CONTEXT_MARKER),
+)
+
+
+def orchestration_leftovers(settings_path: Path) -> list[str]:
+    """"<hook> (<event>)" for each orchestration hook the engine installed that is
+    still in settings.json (user hooks that merely sit next to them never match)."""
+    settings = _load(settings_path)
+    return [f"{name} ({event})" for name, event, marker in ORCHESTRATION_HOOKS
+            if _find_entry_hook(settings, event, marker) is not None]
+
+
 def hooks_for_profile(profile: str | None) -> tuple[str, ...]:
     """The hook subset `merge` installs for an install profile ("memory"/"full")."""
     return MEMORY_HOOKS if profile == "memory" else FULL_HOOKS
@@ -659,6 +683,10 @@ def _profile_for(args: argparse.Namespace) -> str:
 
 
 def cmd_claude_hooks(args: argparse.Namespace) -> None:
+    if getattr(args, "data", None):
+        g.warn_invalid_profile(Path(args.data).expanduser().resolve(), "claude-hooks")
+    else:
+        g.warn_invalid_profile_resolved("claude-hooks")
     hooks = hooks_for_profile(_profile_for(args))
     if hooks is MEMORY_HOOKS:
         print("profile memory: installing only the memory hooks "

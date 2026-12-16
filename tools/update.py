@@ -939,6 +939,11 @@ def cmd_update(args) -> None:
     engine = g.ENGINE
     if getattr(args, "all", False):
         args.yes = True
+    if not getattr(args, "check", False):
+        try:
+            g.warn_invalid_profile(_data_paths(args).data, "update")
+        except SystemExit:
+            pass  # no data dir: the steps below say so themselves
     if getattr(args, "post_only", False):
         data = _data_paths(args).data
         if not _post_update(engine, data, args, moved=True,

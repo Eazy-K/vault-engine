@@ -200,19 +200,58 @@ def default_paths() -> Paths:
 INSTALL_PROFILES = ("memory", "full")
 
 
-def read_install_profile(data: Path | None) -> str:
-    """Install profile of a data dir: "memory" (graph, context, reinforce, notes
-    only) or "full" (also the orchestration layer). Read from `profile` in
-    vault.config.json; an absent, unreadable or unknown value means "full", so
-    existing vaults behave as before. Never raises."""
+def _profile_value(data: Path | None) -> tuple[bool, object]:
+    """(present, raw value) of `profile` in <data>/vault.config.json; (False, None) when
+    the file, the key or valid JSON is missing. Never raises."""
     if data is None:
-        return "full"
+        return False, None
     try:
         raw = json.loads((Path(data) / "vault.config.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return "full"
-    value = raw.get("profile") if isinstance(raw, dict) else None
-    return value if value in INSTALL_PROFILES else "full"
+        return False, None
+    if not isinstance(raw, dict) or "profile" not in raw:
+        return False, None
+    return True, raw["profile"]
+
+
+def read_install_profile(data: Path | None) -> str:
+    """Install profile of a data dir: "memory" (graph, context, reinforce, notes
+    only) or "full" (also the orchestration layer). Read from `profile` in
+    vault.config.json, ignoring case and surrounding whitespace ("MEMORY" and
+    " memory " are memory). An absent or unreadable file or key means "full", so
+    existing vaults behave as before; so does any other value, but
+    `invalid_profile_message` reports that. Never raises."""
+    present, value = _profile_value(data)
+    if isinstance(value, str) and value.strip().lower() in INSTALL_PROFILES:
+        return value.strip().lower()
+    return "full"
+
+
+def invalid_profile_message(data: Path | None) -> str | None:
+    """A sentence about a `profile` value that is present but not "memory" or "full"
+    (unknown text, empty string, null, a number...), or None when the key is absent
+    or valid. Such a value still means the full install."""
+    present, value = _profile_value(data)
+    if not present or (isinstance(value, str) and value.strip().lower() in INSTALL_PROFILES):
+        return None
+    return (f'"profile" is {json.dumps(value, ensure_ascii=False)} in '
+            f'{Path(data) / "vault.config.json"}; the valid values are "memory" and "full"; '
+            "treating it as full")
+
+
+def warn_invalid_profile(data: Path | None, command: str) -> None:
+    """One warning line on stderr when the profile value is invalid (see above)."""
+    message = invalid_profile_message(data)
+    if message:
+        print(f"{command}: warning: {message}", file=sys.stderr)
+
+
+def warn_invalid_profile_resolved(command: str) -> None:
+    """warn_invalid_profile for the resolved data dir; silent if none resolves."""
+    try:
+        warn_invalid_profile(resolve_data_dir(), command)
+    except SystemExit:
+        pass
 
 
 def runtime_profile(data: Path | None) -> str:
@@ -233,6 +272,7 @@ def refuse_on_memory_profile(data: Path | None, command: str, force: bool = Fals
     """Exit non-zero with a one-line message when `command` would install orchestration
     parts into a vault whose INSTALLED profile (not the VAULT_ORCH switch) is memory.
     `force` skips the check. Dry runs and checks that write nothing do not call this."""
+    warn_invalid_profile(data, command)
     if force or read_install_profile(data) != "memory":
         return
     sys.exit(f"{command}: this vault is on the memory profile (no orchestration layer); "

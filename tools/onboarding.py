@@ -315,7 +315,10 @@ def cmd_init(args: argparse.Namespace) -> None:
                  "commits and is not already a data repo (no vault.config.json). Pass --force "
                  "if you really want to turn it into one, or pick an empty folder.")
 
-    profile = getattr(args, "profile", None) or g.read_install_profile(target)
+    if not getattr(args, "profile", None):
+        g.warn_invalid_profile(target, "init")  # --profile rewrites the value below
+    old_profile = g.read_install_profile(target)
+    profile = getattr(args, "profile", None) or old_profile
     target.mkdir(parents=True, exist_ok=True)
     copied, skipped = _copy_templates(target, profile)
     for rel in copied:
@@ -418,9 +421,22 @@ def cmd_init(args: argparse.Namespace) -> None:
     config_file.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n",
                             encoding="utf-8", newline="\n")
     print(f"  wrote: {config_file.relative_to(target).as_posix()}")
+    profile_changed = bool(getattr(args, "profile", None)) and existing.get("profile") != args.profile
+    if profile_changed and existing:
+        print(f"  profile: {old_profile} -> {args.profile}")
+        if args.profile == "memory" and old_profile != "memory":
+            print("  note: nothing is uninstalled; worker agents, the codex-worker skill and "
+                  "orchestration hooks already installed stay until you remove them. "
+                  f"`{_graph_cmd('doctor')}` lists them and how to remove them.")
 
     if not had_commits:
         _initial_commit(target)
+    elif profile_changed:
+        # vault.config.json is shared by every computer using this vault: commit it like
+        # the other engine writes, so doctor does not report it as uncommitted.
+        outcome = g.commit_own_files(target, ["vault.config.json"],
+                                     f"chore: set install profile to {args.profile}")
+        g.report_commit(target, ["vault.config.json"], outcome, indent="  ")
 
     graph_py = g.ENGINE / "tools" / "graph.py"
     print("\nNext steps:")
@@ -911,6 +927,7 @@ def _setup_user_level(data: Path) -> None:
 def cmd_setup(args: argparse.Namespace) -> None:
     data = Path(args.data).expanduser().resolve() if args.data else g.resolve_data_dir()
     interactive = _is_interactive(args)
+    g.warn_invalid_profile(data, "setup")
     no_agents = args.no_agents
     if not no_agents and g.read_install_profile(data) == "memory":
         no_agents = True
@@ -1294,6 +1311,35 @@ def agent_memory_counts(claude_dir: Path, note_ids: set[str]) -> tuple[int, int,
     return records, folders, unlinked
 
 
+def _memory_leftovers(data: Path | None, claude_hooks, codex_hooks) -> list[str]:
+    """One line per kind of orchestration piece the engine installs that is still on this
+    computer. Only pieces the engine itself installs match: its hook scripts by name, the
+    shipped worker agent files and skill by name. Never user hooks or user agents."""
+    lines = []
+    src_dir = g.ENGINE / "tools" / "claude-agents"
+    shipped = [p.name for p in sorted(src_dir.glob("*.md"))] if src_dir.is_dir() else []
+    for claude_dir, _source in claude_dirs.sources(data):
+        if claude_hooks is not None:
+            hooks = claude_hooks.orchestration_leftovers(claude_dir / "settings.json")
+            if hooks:
+                lines.append(f"Claude hooks in {claude_dir / 'settings.json'}: {', '.join(hooks)}")
+        agents = [n for n in shipped if (claude_dir / "agents" / n).is_file()]
+        if agents:
+            lines.append(f"Claude worker agents in {claude_dir / 'agents'}: {', '.join(agents)}")
+        skills = [src.parent.name for src in _skill_sources()
+                  if (claude_dir / "skills" / src.parent.name / "SKILL.md").is_file()]
+        if skills:
+            lines.append(f"Claude skill in {claude_dir / 'skills'}: {', '.join(skills)}")
+    if codex_hooks is not None and codex_hooks.codex_home().is_dir():
+        home = codex_hooks.codex_home()
+        hooks, workers = codex_hooks.leftovers(home / "hooks.json", home / "agents")
+        if hooks:
+            lines.append(f"Codex hooks in {home / 'hooks.json'}: {', '.join(hooks)}")
+        if workers:
+            lines.append(f"Codex worker files in {home / 'agents'}: {', '.join(workers)}")
+    return lines
+
+
 def cmd_doctor(args: argparse.Namespace) -> None:
     if getattr(args, "live", False):
         # Only the live pipeline checks (probe task + SubagentStop record), nothing else.
@@ -1437,6 +1483,10 @@ def cmd_doctor(args: argparse.Namespace) -> None:
     claude_hooks = sys.modules.get("claude_hooks")
     models = sys.modules.get("models")
     memory_only = g.read_install_profile(data) == "memory"
+    bad_profile = g.invalid_profile_message(data)
+    if bad_profile:
+        check("WARN", f"{bad_profile}; manual: set it to \"memory\" or \"full\" "
+                      f"(or run {_graph_cmd('init <data> --profile memory|full')})")
     if memory_only:
         check("INFO", "install profile: memory (worker agents, models, Codex hooks and "
                       "orchestration hooks are intentionally not installed)")
@@ -1483,6 +1533,15 @@ def cmd_doctor(args: argparse.Namespace) -> None:
             result = models.status(data, settings, claude_dir / "agents")
             if result is not None:
                 check(*result)
+    if memory_only:
+        leftover_lines = _memory_leftovers(data, claude_hooks, sys.modules.get("codex_hooks"))
+        if leftover_lines:
+            check("INFO", "orchestration pieces from an earlier full install are still installed "
+                          "(profile memory): the rules are inactive, but nothing removes these "
+                          "files and hook entries, and the hooks may still run:\n      "
+                          + "\n      ".join(leftover_lines)
+                          + "\n      remove them by hand: see \"Switching to memory\" in "
+                            "docs/commands.md and \"How to undo\" in docs/agent-setup.md")
     gone = claude_dirs.missing(data)
     if gone:
         graph_py = g.ENGINE / "tools" / "graph.py"
