@@ -152,10 +152,36 @@ class InScopeTests(ScopeCase):
         self.assertTrue(gate.in_scope("bad\0path", data=self.data, engine=self.engine))
         self.assertTrue(gate.in_scope(12345, data=self.data, engine=self.engine))
 
-    def test_no_data_dir_still_knows_the_engine_and_its_parent(self):
+    def test_no_data_dir_fails_open(self):
+        # without a data folder machine.json (extra roots, map) cannot be read, so
+        # the user's roots are unknown: every folder counts as in scope
+        saved = {k: os.environ.pop(k, None) for k in ("VAULT_DATA", "VAULT_HOME")}
+        self.addCleanup(lambda: [os.environ.__setitem__(k, v) for k, v in saved.items() if v])
         self.assertTrue(gate.in_scope(str(self.engine), engine=self.engine))
         self.assertTrue(gate.in_scope(str(self.tmp / "sibling"), engine=self.engine))
-        self.assertFalse(gate.in_scope(str(self.tmp.parent / "nope-xyz"), engine=self.engine))
+        self.assertTrue(gate.in_scope(str(self.tmp.parent / "nope-xyz"), engine=self.engine))
+        self.assertTrue(gate.in_scope(str(self.outside), engine=self.engine))
+
+    def test_corrupt_machine_json_fails_open(self):
+        machine = self.data / ".graph" / "machine.json"
+        self.assertFalse(self.scope(self.outside))
+        for text in ("{not json", "[1, 2]", "\"text\""):
+            machine.write_text(text, encoding="utf-8")
+            self.assertTrue(self.scope(self.outside), text)
+            self.assertTrue(self.scope(self.root / "proj"), text)
+
+    def test_corrupt_vault_config_fails_open(self):
+        (self.data / "vault.config.json").write_text("{broken", encoding="utf-8")
+        self.assertTrue(self.scope(self.outside))
+
+    def test_missing_or_empty_machine_json_keeps_default_roots(self):
+        machine = self.data / ".graph" / "machine.json"
+        machine.write_text("  ", encoding="utf-8")
+        self.assertFalse(self.scope(self.tmp.parent / "nope-xyz"))
+        self.assertTrue(self.scope(self.engine.parent / "sibling"))
+        machine.unlink()
+        self.assertFalse(self.scope(self.tmp.parent / "nope-xyz"))
+        self.assertTrue(self.scope(self.engine.parent / "sibling"))
 
 
 class PathSpellingTests(ScopeCase):

@@ -410,5 +410,55 @@ class TestDoctorFolderScopeInfo(unittest.TestCase):
         self.assertEqual(code_in, code_out)
 
 
+class TestHooksSilentOnBadStdinWhenLayerOff(unittest.TestCase):
+    """The gate runs after stdin is parsed (it needs `cwd`). With the layer off
+    (VAULT_ORCH=off or the memory profile) a hook must still exit 0 without output on
+    empty, non-JSON or non-object stdin, exactly as before the gate existed; the Codex
+    subagent-log keeps printing `{}`."""
+
+    HOOKS = ([(CLAUDE_HOOKS, n) for n in (
+        "agent-guard", "budget-guard", "context-warn", "delegation-warn",
+        "permission-request", "read-guard", "subagent-log", "orchestration-context")]
+        + [(TOOLS / "codex-hooks", n) for n in (
+            "agent-guard", "context-warn", "delegation-warn", "subagent-log",
+            "orchestration-context")])
+    STDINS = {"empty": "", "garbage": "not json {{", "list": "[1, 2]"}
+
+    def setUp(self):
+        self.tmp = _real(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.data = self.tmp / "data"
+        (self.data / ".graph").mkdir(parents=True)
+
+    def run_hook(self, folder, name, stdin, mode):
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("VAULT_DATA", "VAULT_HOME", "VAULT_ORCH", "CLAUDE_PROJECT_DIR")}
+        env.update({"VAULT_DATA": str(self.data), "HOME": str(self.tmp),
+                    "USERPROFILE": str(self.tmp)})
+        profile = "full"
+        if mode == "off":
+            env["VAULT_ORCH"] = "off"
+        else:
+            profile = "memory"
+        (self.data / "vault.config.json").write_text(
+            json.dumps({"profile": profile}), encoding="utf-8")
+        return subprocess.run([sys.executable, "-I", str(folder / f"{name}.py")], input=stdin,
+                              capture_output=True, text=True, env=env, timeout=60,
+                              cwd=str(self.tmp))
+
+    def test_all_hooks_all_bad_stdins_both_off_modes(self):
+        for folder, name in self.HOOKS:
+            for sname, stdin in self.STDINS.items():
+                for mode in ("off", "memory"):
+                    label = f"{folder.name}/{name} stdin={sname} mode={mode}"
+                    with self.subTest(label):
+                        proc = self.run_hook(folder, name, stdin, mode)
+                        expected = "{}" if (folder.name == "codex-hooks"
+                                            and name == "subagent-log") else ""
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                        self.assertEqual(proc.stdout.strip(), expected)
+                        self.assertEqual(proc.stderr.strip(), "")
+
+
 if __name__ == "__main__":
     unittest.main()

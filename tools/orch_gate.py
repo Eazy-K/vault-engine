@@ -7,7 +7,7 @@ Active = the install profile of the data dir (VAULT_DATA, else VAULT_HOME) is
 "full" AND the environment variable VAULT_ORCH is not off (off/0/false/no, any
 case) AND the folder the session started in is recognised (`in_scope`: a project
 root or anything under it, a `machine --map` folder, the data folder, the engine
-folder, or a git worktree of those). Everything that can go wrong (no data dir, unreadable config) counts as
+folder, or a git worktree of those). Everything that can go wrong (no data dir, unreadable config, a corrupt machine.json) counts as
 "full" and "not off": orchestration stays active, which is how things behaved
 before the switch existed. Cost: a few small JSON reads, no git subprocess, no import of graph.py.
 
@@ -277,25 +277,40 @@ def _inside(folder: Path, parents) -> bool:
                                 os.path.normcase, os.sep) is not None
 
 
+def _state_broken(path) -> bool:
+    """True when the file exists but is not a readable JSON object (an empty file is
+    fine). A missing file is normal and is not broken."""
+    try:
+        if not os.path.exists(path):
+            return False
+        text = Path(path).read_text(encoding="utf-8")
+        return bool(text.strip()) and not isinstance(json.loads(text), dict)
+    except (OSError, ValueError):
+        return True
+
+
 def in_scope(start, data=None, engine=None) -> bool:
     """True when the folder a session started in is recognised: a project root
     itself or anything under it, a folder mapped with `machine --map`, the data
     folder, the engine folder, or a git worktree of any of these (a worktree is
     resolved to its main repo). An unrelated folder is False. An unresolvable or
-    empty folder, or any error, is True (fail open, like `active`)."""
+    empty folder, an unresolvable data folder (the user's roots and map cannot be
+    known), an unreadable or corrupt machine.json / vault.config.json, or any error,
+    is True (fail open, like `active`)."""
     try:
         if start is None or not os.fspath(start).strip():
             return True
         folder = normalize_folder(start)
         if data is None:
             data = data_dir_from_env()
+        if not data:
+            return True
         engine_dir = Path(os.path.realpath(engine or ENGINE))
         known = [engine_dir]
-        if data:
-            known.append(Path(os.path.realpath(os.path.expanduser(os.fspath(data)))))
-            paths = GatePaths(engine_dir, known[-1])
-        else:
-            paths = GatePaths(engine_dir, engine_dir / ".no-data")
+        known.append(Path(os.path.realpath(os.path.expanduser(os.fspath(data)))))
+        paths = GatePaths(engine_dir, known[-1])
+        if _state_broken(paths.data / ".graph" / "machine.json") or _state_broken(paths.config_file):
+            return True
         known.extend(project_roots(paths))
         known.extend(Path(f) for f in project_map(paths))
         candidates = [folder]
