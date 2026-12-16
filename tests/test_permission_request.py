@@ -31,6 +31,7 @@ class HookCase(unittest.TestCase):
         self.cfg.mkdir()
         self.data = tmp / "data"
         (self.data / ".graph").mkdir(parents=True)
+        _isolation.recognise_folders(self.data, tmp)  # temp cwd counts as a project folder
         self.main = tmp / "main"
         (self.main / ".git").mkdir(parents=True)
         self.wt = tmp / "wt"

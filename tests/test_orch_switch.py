@@ -81,6 +81,7 @@ class HookCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.data = self.tmp / "data"
         (self.data / ".graph").mkdir(parents=True)
+        _isolation.recognise_folders(self.data, self.tmp)  # temp cwd counts as a project folder
         self.cfg = self.tmp / "cfg"
         self.cfg.mkdir()
         self.transcript = self.tmp / "proj" / "sess" / "subagents" / "agent-a1.jsonl"
