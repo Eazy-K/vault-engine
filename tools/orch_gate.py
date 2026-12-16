@@ -267,8 +267,8 @@ def normalize_folder(raw) -> Path:
     junctions, symlinks and subst/mapped drives into the real folder. Raises on
     empty input."""
     text = clean_path_text(os.fspath(raw))
-    if not text:
-        raise ValueError("empty folder")
+    if not text or "\0" in text:
+        raise ValueError("not a folder path")
     return Path(os.path.realpath(text))
 
 
