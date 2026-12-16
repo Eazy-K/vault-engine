@@ -334,6 +334,9 @@ End with a short, plain-language summary covering:
   and `models --apply` install; there is no `--uninstall` flag for any of them. Under the
   memory profile only the parts marked (memory) exist; the rest were never installed, or are
   leftovers of an earlier full install (`doctor` lists those).
+  To only switch a computer to the memory profile, do not use this list: use the numbered list in
+  "Switching to memory" in `docs/commands.md`. This undo may leave empty `agents/` and `skills/`
+  folders and an empty `config.toml`; they are harmless and can be deleted.
   1. Remove the hook entries first. In `settings.json` of every Claude config dir
      (`~/.claude`, `$CLAUDE_CONFIG_DIR`; `claude-dirs` lists them), delete each hook whose
      `command` contains `claude-hooks/` followed by one of: `reinforce-check.py`
