@@ -449,21 +449,26 @@ def workers_status(agents_dir: Path | None = None) -> tuple[str, str]:
     expected = sorted(AGENTS_DIR.glob("worker-*.toml"))
     if not expected:
         return "OK", "no Codex worker profiles are shipped"
-    stale = []
+    stale, edited = [], []
     for source in expected:
-        target = agents_dir / source.name
-        if not target.exists():
+        state = _agent_state(source, agents_dir / source.name)  # same test the updater uses
+        if state == "missing":
             stale.append(f"{source.name} missing")
-        else:
-            current = target.read_bytes().replace(b"\r\n", b"\n")
-            shipped = source.read_bytes().replace(b"\r\n", b"\n")
-            if current != shipped:
-                stale.append(f"{source.name} differs")
+        elif state == "old":
+            stale.append(f"{source.name} differs")
+        elif state == "custom":
+            edited.append(source.name)
     if stale:
-        return "WARN", (f"Codex worker profiles missing or customized in {agents_dir}: "
+        extra = (f"; also edited by you and kept by update: {', '.join(edited)}" if edited else "")
+        return "WARN", (f"Codex worker profiles missing or out of date in {agents_dir}: "
                          f"{', '.join(stale)}; run `{g.update_all_command()}` (refreshes unedited "
                          f"files, keeps customized ones; manual: review customized ones "
-                         f"against {AGENTS_DIR})")
+                         f"against {AGENTS_DIR}){extra}")
+    if edited:
+        return "INFO", (f"Codex worker profiles edited by you, kept by update (not a fault): "
+                         f"{', '.join(edited)} in {agents_dir}; to get the shipped version back, "
+                         f"delete the file and run `{g.update_all_command()}` "
+                         f"(compare with {AGENTS_DIR} first)")
     return "OK", f"Codex worker profiles match engine templates ({agents_dir})"
 
 

@@ -662,6 +662,27 @@ def stale_claude_agents(dest_dir: Path | None = None) -> list[str]:
     return stale
 
 
+def edited_claude_agents(dest_dir: Path | None = None) -> list[str]:
+    """The subset of stale_claude_agents() that the user edited: the file exists, differs
+    from the shipped one and is not an earlier shipped version (the test _setup_agents_in
+    uses). `update --all` keeps these, so they are not "out of date" in a way it can fix."""
+    src_dir = g.ENGINE / "tools" / "claude-agents"
+    dest_dir = dest_dir or g.claude_config_dir() / "agents"
+    edited = []
+    for name in stale_claude_agents(dest_dir):
+        dest = dest_dir / name
+        if dest.is_file() and _blob_id(dest.read_bytes()) not in _shipped_blob_ids(
+                f"tools/claude-agents/{name}"):
+            edited.append(name)
+    return edited
+
+
+def refreshable_claude_agents(dest_dir: Path | None = None) -> list[str]:
+    """stale_claude_agents() without the edited files: what `update --all` can fix."""
+    edited = set(edited_claude_agents(dest_dir))
+    return [n for n in stale_claude_agents(dest_dir) if n not in edited]
+
+
 OBSOLETE_CLAUDE_AGENTS = ("worker-" "codex.md",)  # shipped earlier, no longer in tools/claude-agents/
 
 
@@ -1500,10 +1521,17 @@ def cmd_doctor(args: argparse.Namespace) -> None:
                 check(*claude_hooks.merge_permission_status(settings))
             continue
         stale = stale_claude_agents(claude_dir / "agents")
+        edited = edited_claude_agents(claude_dir / "agents") if stale else []
+        stale = [n for n in stale if n not in edited]
         if stale:
             check("WARN", f"claude-agents out of date in {claude_dir / 'agents'}: "
                           f"{', '.join(stale)}; run {_graph_cmd('update --all')}")
-        else:
+        if edited:
+            check("INFO", f"claude-agents edited by you, kept by update (not a fault): "
+                          f"{', '.join(edited)} in {claude_dir / 'agents'}; to get the shipped "
+                          f"version back, delete the file and run {_graph_cmd('update --all')} "
+                          f"(compare with {g.ENGINE / 'tools' / 'claude-agents'} first)")
+        if not stale and not edited:
             check("OK", f"claude-agents up to date in {claude_dir / 'agents'}")
         if _skill_sources():
             stale_skills = stale_claude_skills(claude_dir)

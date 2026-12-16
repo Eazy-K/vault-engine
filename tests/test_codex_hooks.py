@@ -302,6 +302,8 @@ class TestStatus(unittest.TestCase):
             (agents / src.name).write_bytes(src.read_bytes())
         self.assertEqual(codex_hooks.workers_status(agents)[0], "OK")
         (agents / "worker-low.toml").write_text("custom", encoding="utf-8")
+        self.assertEqual(codex_hooks.workers_status(agents)[0], "INFO")
+        (agents / "worker-medium.toml").unlink()
         self.assertEqual(codex_hooks.workers_status(agents)[0], "WARN")
 
 

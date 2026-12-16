@@ -2337,7 +2337,8 @@ def cmd_query(args, content: bool) -> None:
                             result = models.status(paths.data, settings, claude_dir / "agents")
                             stale = result is not None and result[0] != "OK"
                         if not stale and onboarding is not None:
-                            stale = bool(onboarding.stale_claude_agents(claude_dir / "agents")
+                            stale = bool(getattr(onboarding, "refreshable_claude_agents",
+                                                     onboarding.stale_claude_agents)(claude_dir / "agents")
                                          or getattr(onboarding, "stale_claude_skills", lambda d: [])(claude_dir))
                     if stale:
                         stale_agents = True
@@ -2347,7 +2348,8 @@ def cmd_query(args, content: bool) -> None:
                 checks = codex_hooks.statuses()
                 # The model/effort line cannot be fixed by the engine; only hooks and
                 # workers count as something `update` repairs.
-                if any(level != "OK" for level, _message in
+                # (an INFO worker line = files the user edited; update keeps them)
+                if any(level in ("WARN", "FAIL") for level, _message in
                        (checks[0], checks[-1])):
                     stale_agents = True
             if stale_agents:
