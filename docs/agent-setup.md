@@ -43,7 +43,7 @@ platform's package manager.
 
 | Tool | Check | Windows (winget) | macOS (brew) | Linux (apt) |
 |---|---|---|---|---|
-| Python 3.10+ | `python --version` | `winget install Python.Python.3.12` | `brew install python@3.12` | `sudo apt install python3` |
+| Python 3.10+ (3.11+ only for Codex `config.toml` settings) | `python --version` | `winget install Python.Python.3.12` | `brew install python@3.12` | `sudo apt install python3` |
 | git | `git --version` | `winget install Git.Git` | `brew install git` | `sudo apt install git` |
 
 Optional, ask separately (explain each is optional and what it buys the user):
@@ -118,6 +118,14 @@ This creates the folder that will hold the user's own notes, as a local git repo
 ```
 python "<projects folder>/vault-engine/tools/graph.py" init "<projects folder>/vault" --yes
 ```
+
+**Install profile.** Ask the user whether they want only the memory (notes, `context`,
+`reinforce`, the commit guard: no worker agents, no delegation rules) or the full install
+(memory plus the orchestration layer: worker agents, the `codex-worker` skill, delegation
+rules and their hooks). Full is the default. For memory only, add `--profile memory` to the
+`init` command above; `setup` and `claude-hooks --install` then install only what that
+profile needs. The profile is saved as `"profile"` in `vault.config.json` and can be
+switched later; see `--profile` under "Setup" and "Switching to memory" in `docs/commands.md`.
 
 ---
 
@@ -320,21 +328,51 @@ End with a short, plain-language summary covering:
 - How to add notes: the agent writes notes as it learns (for example under
   `<data folder>/projects/<project>/` once there is something to keep); the user can edit
   `<data folder>/profile/` by hand anytime.
-- How to undo, if they ever want to (give them these steps, don't run them now):
-  1. Delete the engine folder and the data folder.
-  2. Remove the environment variables. Windows:
+- How to undo, if they ever want to (give them these steps, don't run them now; do them
+  in this order, so no hook is left pointing at a deleted engine folder). The lists below
+  are what `setup`, `claude-hooks --install`, `codex-hooks --install`, `user-config --install`
+  and `models --apply` install; there is no `--uninstall` flag for any of them. Under the
+  memory profile only the parts marked (memory) exist; the rest were never installed, or are
+  leftovers of an earlier full install (`doctor` lists those).
+  1. Remove the hook entries first. In `settings.json` of every Claude config dir
+     (`~/.claude`, `$CLAUDE_CONFIG_DIR`; `claude-dirs` lists them), delete each hook whose
+     `command` contains `tools/claude-hooks/` followed by one of: `reinforce-check.py`
+     (memory), `git-guard.py` (memory), `agent-guard.py`, `read-guard.py`, `budget-guard.py`,
+     `context-warn.py`, `delegation-warn.py` (two entries: PostToolUse and Stop),
+     `subagent-log.py`, `permission-request.py`, `orchestration-context.py`; and the
+     `statusLine` if its command contains `statusline.py` (memory). Keep the user's own hooks.
+     `models --apply` also set `model` and `effortLevel` there: leave them if the user likes
+     that model. In `~/.codex/hooks.json` (`$CODEX_HOME`) delete the hooks whose command
+     contains `tools/codex-hooks/`: `context-warn.py`, `agent-guard.py`,
+     `delegation-warn.py` (PostToolUse and Stop), `git-guard.py`, `subagent-log.py`,
+     `orchestration-context.py`. The installers kept dated backups next to those files
+     (`settings.json.bak-<date>`, `hooks.json.bak-<date>`); restoring one also works.
+  2. Delete the engine's worker files. In every Claude config dir: the agent files
+     `agents/worker-advisor.md`, `worker-design.md`, `worker-design-verify.md`,
+     `worker-low.md`, `worker-medium.md`, `worker-verify.md`, `worker-viewer.md` (and an old
+     `worker-codex.md`), and the skill folder `skills/codex-worker/`; rename a `worker-*.md.bak`
+     back if `setup` in a terminal made one. In `~/.codex/agents/`: `worker-low.toml`,
+     `worker-medium.toml`, `worker-viewer.toml`. (Full install only.)
+  3. If `user-config --install` was run: in `~/.codex/config.toml` delete the text between
+     `# vault-engine:begin` and `# vault-engine:end` inside `developer_instructions` (the vault
+     pointer line and the test-output rule; with the `tool_output_token_limit` line the
+     engine added, if the user wants it gone); the same markers in `~/.codex/rules/default.rules`;
+     and `<!-- vault-engine:begin -->` ... `<!-- vault-engine:end -->` blocks it wrote into
+     `AGENTS.md` or `CLAUDE.md` in the data folder's parent folder (only if the vault ships `config/workspace/` templates).
+     The `*.bak` copies it made are the files as they were before.
+  4. Remove the routing lines. Delete `<projects folder>/CLAUDE.md` if it only has the
+     `@…/AGENTS.md` line Step 6 wrote; otherwise remove just that line. With `--user-level`:
+     remove the vault line (`@…/AGENTS.md`) from `~/.claude/CLAUDE.md` and the line
+     "Context and rules are in …/AGENTS.md" from `~/.codex/AGENTS.md`.
+  5. Remove the environment variables. Windows:
      `reg delete HKCU\Environment /v VAULT_ENGINE /f` and the same with `VAULT_DATA`
      (in Git Bash: `MSYS_NO_PATHCONV=1 reg delete 'HKCU\Environment' /v VAULT_ENGINE /f`);
      `setx VAULT_ENGINE ""` does not remove it. macOS/Linux: delete the
      `# >>> vault-engine >>>` … `# <<< vault-engine <<<` block from the shell startup file
      Step 6 named.
-  3. Delete `~/.claude/agents/worker-low.md` and `worker-medium.md` (and rename a
-     `worker-*.md.bak` back if `setup` in a terminal made one).
-  4. Delete `<projects folder>/CLAUDE.md` if it only has the `@…/AGENTS.md` line Step 6
-     wrote; otherwise remove just that line.
-  5. With `--user-level`: remove the vault line from `~/.claude/CLAUDE.md` and from
-     `~/.codex/AGENTS.md`.
-  6. Optionally delete the GitHub backup with `gh repo delete <name>`.
+  6. Only now delete the engine folder and the data folder (their notes are not
+     recoverable unless backed up).
+  7. Optionally delete the GitHub backup with `gh repo delete <name>`.
 
 ---
 
