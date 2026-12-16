@@ -697,8 +697,10 @@ def _user_config_step(engine: Path, data: Path, args) -> bool:
         print(f"apply them later with: {command}")
         return ok
     try:
-        for item, saved in user_config.install(drift):
+        done = user_config.install(drift)
+        for item, saved in done:
             print(f"updated {item.name}: {item.target}" + (f" (backup: {saved})" if saved else ""))
+        user_config.warn_if_legacy_rules(g.Paths(engine, data), [i.name for i, _ in done])
     except Exception as exc:
         print(f"user config: writing failed ({exc}); manual: fix the error, then run {command}")
         return False

@@ -1361,6 +1361,39 @@ def _memory_leftovers(data: Path | None, claude_hooks, codex_hooks) -> list[str]
     return lines
 
 
+def _shadowed_defaults(data: Path) -> list[str]:
+    """INFO lines for the vault's own copies of engine default notes marked
+    `layer: orchestration` (same id: the vault's copy wins and engine updates to the
+    default never reach it), and for an inbox/_template.md that differs from the shipped
+    one. An override is a legitimate choice, so these are never warnings."""
+    lines = []
+    defaults = g.ENGINE / "defaults"
+    for src in sorted(defaults.rglob("*.md")) if defaults.is_dir() else []:
+        rel = src.relative_to(defaults)
+        if rel.parts[0] == "config" or rel.name.startswith("_") or len(rel.parts) == 1:
+            continue
+        try:
+            meta, _body = g.parse_frontmatter(src.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError):
+            continue
+        own = data / rel
+        if meta.get("layer") == g.ORCHESTRATION_LAYER and own.is_file():
+            lines.append(f"{rel.with_suffix('').as_posix()}: this vault's own copy ({own}) is "
+                         f"used instead of the engine's default; engine updates to that note do "
+                         f"not reach it (compare with {src} if you want them)")
+    shipped = g.ENGINE / "templates" / "inbox" / "_template.md"
+    own = data / "inbox" / "_template.md"
+    try:
+        if own.is_file() and shipped.is_file() and (
+                own.read_bytes().replace(b"\r\n", b"\n") != shipped.read_bytes().replace(b"\r\n", b"\n")):
+            lines.append(f"inbox/_template.md: this vault's copy ({own}) differs from the shipped "
+                         f"template ({shipped}); it is copied once and never refreshed, so "
+                         f"template changes in the engine do not reach it")
+    except OSError:
+        pass
+    return lines
+
+
 def cmd_doctor(args: argparse.Namespace) -> None:
     if getattr(args, "live", False):
         # Only the live pipeline checks (probe task + SubagentStop record), nothing else.
@@ -1626,6 +1659,8 @@ def cmd_doctor(args: argparse.Namespace) -> None:
                               "then rerun doctor")
 
     if data is not None:
+        for line in ([] if g.read_install_profile(data) == "memory" else _shadowed_defaults(data)):
+            check("INFO", line)
         paths = g.Paths(g.ENGINE, data)
         for root in g.project_roots(paths):
             claude_md = root / "CLAUDE.md"

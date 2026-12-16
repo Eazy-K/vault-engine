@@ -48,6 +48,11 @@ END = "# vault-engine:end"
 INSTALL_HINT = 'python "$VAULT_ENGINE/tools/graph.py" user-config --install'
 KEY = "developer_instructions"
 INSTRUCTIONS_SRC = "config/codex/developer-instructions.md"
+# Stable markers of the orchestration rule text (first line of
+# defaults/config/codex/orchestration-instructions.md, plus phrases inside it): an old
+# data-repo copy of developer-instructions.md that still holds the rules matches.
+RULE_HEADING = "Orchestration rules (Codex adapter of the core orchestration note)"
+RULE_PHRASES = ("worker-low", "spawn_agent")
 RULES_SRC = "config/codex/default.rules"
 SETTINGS_SRC = "config/claude/settings.json"
 CONFIG_SRC = "config/codex/config.toml"
@@ -83,6 +88,36 @@ def resolve_source(paths: g.Paths, rel: str) -> Path | None:
         if candidate.is_file():
             return candidate
     return None
+
+
+def legacy_rules_override(paths: g.Paths) -> Path | None:
+    """The data repo's own config/codex/developer-instructions.md if it still holds the
+    orchestration rules (an old copy from before they moved to the SessionStart hook).
+    The pointer-only engine template, and a data repo without that file, give None."""
+    path = paths.data / INSTRUCTIONS_SRC
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return None
+    if RULE_HEADING in text or all(p in text for p in RULE_PHRASES):
+        return path
+    return None
+
+
+def legacy_rules_message(path: Path) -> str:
+    return (f"{path} still holds the orchestration rules: they go into Codex's "
+            f"developer_instructions, which is always on (even with VAULT_ORCH=off or the "
+            f"memory profile), and the SessionStart hook delivers them a second time; "
+            f"remove that block from the file, then run `{INSTALL_HINT}`")
+
+
+def warn_if_legacy_rules(paths: g.Paths, installed_names) -> None:
+    """Install-time one-liner: only when the codex developer_instructions block was just
+    installed from such a file. The user's file is never rewritten."""
+    if any(n == "codex developer_instructions" for n in installed_names):
+        path = legacy_rules_override(paths)
+        if path is not None:
+            print(f"WARN {legacy_rules_message(path)}")
 
 
 def placeholders(paths: g.Paths) -> dict[str, str]:
@@ -783,7 +818,8 @@ def install(items: list[Item]) -> list[tuple[Item, Path | None]]:
 def statuses(paths: g.Paths) -> list[tuple[str, str]]:
     """("OK"|"WARN", message) per item for `doctor`."""
     out = []
-    for item in evaluate(paths, only_existing_homes=True):
+    items = evaluate(paths, only_existing_homes=True)
+    for item in items:
         if item.status == "ok":
             out.append(("OK", f"{item.name} matches the config template ({item.target})"))
         elif item.status == "drift":
@@ -791,6 +827,10 @@ def statuses(paths: g.Paths) -> list[tuple[str, str]]:
             out.append(("WARN", f"{item.name}: {detail} ({item.target}); run: {g.update_all_command()}"))
         else:
             out.append(("WARN", f"{item.name}: {item.message}"))
+    legacy = legacy_rules_override(paths) if any(
+        i.name == "codex developer_instructions" for i in items) else None
+    if legacy is not None:
+        out.append(("WARN", legacy_rules_message(legacy)))
     return out
 
 
@@ -810,8 +850,10 @@ def cmd_user_config(args: argparse.Namespace) -> None:
         failed = [i for i in items if i.status == "error"]
         for item in failed:
             print(f"ERROR {item.name}: {item.message}")
-        for item, saved in install(items):
+        done = install(items)
+        for item, saved in done:
             print(f"updated {item.name}: {item.target}" + (f" (backup: {saved})" if saved else ""))
+        warn_if_legacy_rules(paths, [i.name for i, _ in done])
         for item in items:
             if item.status == "ok":
                 print(f"up to date {item.name}: {item.target}")
