@@ -200,19 +200,58 @@ def default_paths() -> Paths:
 INSTALL_PROFILES = ("memory", "full")
 
 
-def read_install_profile(data: Path | None) -> str:
-    """Install profile of a data dir: "memory" (graph, context, reinforce, notes
-    only) or "full" (also the orchestration layer). Read from `profile` in
-    vault.config.json; an absent, unreadable or unknown value means "full", so
-    existing vaults behave as before. Never raises."""
+def _profile_value(data: Path | None) -> tuple[bool, object]:
+    """(present, raw value) of `profile` in <data>/vault.config.json; (False, None) when
+    the file, the key or valid JSON is missing. Never raises."""
     if data is None:
-        return "full"
+        return False, None
     try:
         raw = json.loads((Path(data) / "vault.config.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return "full"
-    value = raw.get("profile") if isinstance(raw, dict) else None
-    return value if value in INSTALL_PROFILES else "full"
+        return False, None
+    if not isinstance(raw, dict) or "profile" not in raw:
+        return False, None
+    return True, raw["profile"]
+
+
+def read_install_profile(data: Path | None) -> str:
+    """Install profile of a data dir: "memory" (graph, context, reinforce, notes
+    only) or "full" (also the orchestration layer). Read from `profile` in
+    vault.config.json, ignoring case and surrounding whitespace ("MEMORY" and
+    " memory " are memory). An absent or unreadable file or key means "full", so
+    existing vaults behave as before; so does any other value, but
+    `invalid_profile_message` reports that. Never raises."""
+    present, value = _profile_value(data)
+    if isinstance(value, str) and value.strip().lower() in INSTALL_PROFILES:
+        return value.strip().lower()
+    return "full"
+
+
+def invalid_profile_message(data: Path | None) -> str | None:
+    """A sentence about a `profile` value that is present but not "memory" or "full"
+    (unknown text, empty string, null, a number...), or None when the key is absent
+    or valid. Such a value still means the full install."""
+    present, value = _profile_value(data)
+    if not present or (isinstance(value, str) and value.strip().lower() in INSTALL_PROFILES):
+        return None
+    return (f'"profile" is {json.dumps(value, ensure_ascii=False)} in '
+            f'{Path(data) / "vault.config.json"}; the valid values are "memory" and "full"; '
+            "treating it as full")
+
+
+def warn_invalid_profile(data: Path | None, command: str) -> None:
+    """One warning line on stderr when the profile value is invalid (see above)."""
+    message = invalid_profile_message(data)
+    if message:
+        print(f"{command}: warning: {message}", file=sys.stderr)
+
+
+def warn_invalid_profile_resolved(command: str) -> None:
+    """warn_invalid_profile for the resolved data dir; silent if none resolves."""
+    try:
+        warn_invalid_profile(resolve_data_dir(), command)
+    except SystemExit:
+        pass
 
 
 def runtime_profile(data: Path | None) -> str:
@@ -233,6 +272,7 @@ def refuse_on_memory_profile(data: Path | None, command: str, force: bool = Fals
     """Exit non-zero with a one-line message when `command` would install orchestration
     parts into a vault whose INSTALLED profile (not the VAULT_ORCH switch) is memory.
     `force` skips the check. Dry runs and checks that write nothing do not call this."""
+    warn_invalid_profile(data, command)
     if force or read_install_profile(data) != "memory":
         return
     sys.exit(f"{command}: this vault is on the memory profile (no orchestration layer); "
@@ -561,9 +601,11 @@ ORCHESTRATION_LAYER = "orchestration"  # frontmatter `layer:` value of notes onl
 
 def _load_notes_from(root: Path, source: str, skip_layer: str | None = None,
                      skipped_ids: set[str] | None = None,
-                     skip_ids: set[str] | frozenset[str] = frozenset()) -> dict[str, Note]:
+                     skip_ids: set[str] | frozenset[str] = frozenset(),
+                     skipped_notes: dict[str, Note] | None = None) -> dict[str, Note]:
     """Notes under root. A note whose frontmatter has `layer: <skip_layer>`, or whose
-    id is in skip_ids, is left out (its id goes into skipped_ids when given)."""
+    id is in skip_ids, is left out (its id goes into skipped_ids when given, and a
+    bare Note with its links into skipped_notes). Left out is not missing: it exists."""
     notes: dict[str, Note] = {}
     if not root.is_dir():
         return notes
@@ -581,8 +623,12 @@ def _load_notes_from(root: Path, source: str, skip_layer: str | None = None,
         meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))
         if skip_layer and (meta.get("layer") == skip_layer
                            or rel.with_suffix("").as_posix() in skip_ids):
+            sid = rel.with_suffix("").as_posix()
             if skipped_ids is not None:
-                skipped_ids.add(rel.with_suffix("").as_posix())
+                skipped_ids.add(sid)
+            if skipped_notes is not None:
+                skipped_notes[sid] = Note(id=sid, path=path, title=sid, meta=meta,
+                                          body=body, source=source)
             continue
         heading = re.search(r"^#\s+(.+)$", body, re.M)
         note = Note(
@@ -603,16 +649,20 @@ def _load_notes_from(root: Path, source: str, skip_layer: str | None = None,
 
 
 def load_notes(data: Path, defaults: Path | None = None, profile: str = "full",
-               skipped_ids: set[str] | None = None) -> dict[str, Note]:
+               skipped_ids: set[str] | None = None,
+               skipped_notes: dict[str, Note] | None = None) -> dict[str, Note]:
     """Defaults (shipped generic notes) first, then data notes of the same id
     override them, so a user can customise or replace any default note. Under the
     memory profile, notes marked `layer: orchestration` are not loaded, wherever they
-    live; a data note with the id of such a default note counts as marked too."""
+    live; a data note with the id of such a default note counts as marked too. Those
+    notes are layer-skipped, not missing: their ids go into skipped_ids."""
     skip = ORCHESTRATION_LAYER if profile == "memory" else None
     own_skipped: set[str] = set()
-    notes = (_load_notes_from(defaults, "default", skip, own_skipped)
+    notes = (_load_notes_from(defaults, "default", skip, own_skipped,
+                              skipped_notes=skipped_notes)
              if defaults is not None else {})
-    notes.update(_load_notes_from(data, "data", skip, own_skipped, frozenset(own_skipped)))
+    notes.update(_load_notes_from(data, "data", skip, own_skipped, frozenset(own_skipped),
+                                  skipped_notes))
     if skipped_ids is not None:
         skipped_ids.update(own_skipped)
     return notes
@@ -625,9 +675,14 @@ def pair(a: str, b: str) -> tuple[str, str]:
 class Graph:
     def __init__(self, paths: Paths | None = None):
         self.paths = paths or default_paths()
-        self.skipped_ids: set[str] = set()  # default notes left out by the install profile
+        # Notes that exist on disk but are left out because the orchestration layer is
+        # off (VAULT_ORCH=off or the memory profile): skipped, never "missing".
+        self.skipped_ids: set[str] = set()
+        self.skipped_notes: dict[str, Note] = {}
         self.notes = load_notes(self.paths.data, self.paths.defaults_dir,
-                                runtime_profile(self.paths.data), self.skipped_ids)
+                                runtime_profile(self.paths.data), self.skipped_ids,
+                                self.skipped_notes)
+        self.skipped_neighbours: set[str] = set()  # loaded notes with an edge to a skipped one
         self.problems: list[str] = []
         self.base: dict[tuple[str, str], float] = {}
         self.learned: dict[tuple[str, str], float] = {}
@@ -641,6 +696,7 @@ class Graph:
                 resolved, error = self.resolve(target)
                 if error:
                     if error == "missing" and self._is_skipped(target):
+                        self.skipped_neighbours.add(note.id)
                         continue  # points at a note the install profile leaves out
                     self.problems.append(f"{note.id}: [[{target}]] {error}")
                     continue
@@ -673,6 +729,17 @@ class Graph:
                 if path.stem == self.machine:
                     self.own_learned[key] = v
 
+        for note in self.skipped_notes.values():  # links from a skipped note into loaded ones
+            for target in note.declared_links():
+                resolved, error = self.resolve(target)
+                if not error:
+                    self.skipped_neighbours.add(resolved)
+        for a, b in self.learned:
+            if a in self.notes and b in self.skipped_ids:
+                self.skipped_neighbours.add(a)
+            elif b in self.notes and a in self.skipped_ids:
+                self.skipped_neighbours.add(b)
+
         self.adjacency: dict[str, dict[str, float]] = {nid: {} for nid in self.notes}
         for a, b in set(self.base) | set(self.learned):
             if a in self.notes and b in self.notes:
@@ -684,6 +751,19 @@ class Graph:
         t = target.strip().removesuffix(".md").strip("/").casefold()
         return any(sid.casefold() == t or sid.rsplit("/", 1)[-1].casefold() == t
                    for sid in self.skipped_ids)
+
+    def layer_off_cause(self) -> str:
+        return "VAULT_ORCH=off" if orch_gate.env_off() else "the memory profile"
+
+    def skipped_message(self, target: str) -> str:
+        return (f"[[{target}]] exists but is skipped: the orchestration layer is off in this "
+                f"session ({self.layer_off_cause()})")
+
+    def not_found(self, target: str, error: str) -> str:
+        """Exit text for a target that did not resolve."""
+        if error == "missing" and self._is_skipped(target):
+            return self.skipped_message(target)
+        return f"[[{target}]] {error}"
 
     def resolve(self, target: str) -> tuple[str | None, str | None]:
         t = target.strip().removesuffix(".md").strip("/")
@@ -706,8 +786,11 @@ class Graph:
         self.learned[key] = self.learned.get(key, 0.0) + delta
 
     def prune_learned(self) -> int:
-        """Drop this machine's learned edges to notes that no longer exist."""
-        gone = [k for k in self.own_learned if k[0] not in self.notes or k[1] not in self.notes]
+        """Drop this machine's learned edges to notes that exist nowhere on disk.
+        An endpoint that is only layer-skipped (orchestration layer off) is kept."""
+        def exists(nid: str) -> bool:
+            return nid in self.notes or nid in self.skipped_ids
+        gone = [k for k in self.own_learned if not exists(k[0]) or not exists(k[1])]
         for key in gone:
             del self.own_learned[key]
             self.learned.pop(key, None)
@@ -821,13 +904,34 @@ def commit_own_files(repo: Path, files: list[str], message: str) -> tuple[str, s
         return "unchanged", ""
     if _repo_busy(repo):
         return "skipped", "a merge or rebase is in progress in the data repo"
+    staged_before = set(_git_in(repo, "diff", "--cached", "--name-only", "--", *changed)
+                        .stdout.splitlines())
     add = _git_in(repo, "add", "--", *changed)
     if add.returncode != 0:
-        return "failed", f"git add failed: {add.stderr.strip()}"
+        return "failed", f"git add failed: {_one_line(add.stderr or add.stdout)}"
     done = _git_in(repo, "commit", "-q", "--only", "-m", message, "--", *changed)
     if done.returncode != 0:
-        return "failed", f"git commit failed: {(done.stderr or done.stdout).strip()}"
+        # Leave the index as it was found: unstage only what this call staged.
+        fresh = [f for f in changed if f not in staged_before]
+        if fresh:
+            _git_in(repo, "reset", "-q", "HEAD", "--", *fresh)
+        return "failed", f"git commit failed: {_commit_reason(done.stderr or done.stdout)}"
     return "committed", message
+
+
+def _one_line(text: str) -> str:
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if line and not line.startswith("hint:"):
+            return line[:200]
+    return "no details from git"
+
+
+def _commit_reason(text: str) -> str:
+    low = (text or "").lower()
+    if "tell me who you are" in low or "empty ident" in low or "unable to auto-detect" in low:
+        return "git has no user.name / user.email set"
+    return _one_line(text)
 
 
 def report_commit(repo: Path, files: list[str], outcome: tuple[str, str],
@@ -1273,7 +1377,7 @@ def seed(graph: Graph, text: str, explicit: list[str], semantic: bool = True,
     for target in explicit:
         nid, error = graph.resolve(target)
         if error:
-            sys.exit(f"seed [[{target}]] {error}")
+            sys.exit("seed " + graph.not_found(target, error))
         seeds[nid] = 1.0
     query = [t for t in tokenize(text) if len(t) >= 3 and t not in STOPWORDS]
     if not semantic:
@@ -2254,7 +2358,8 @@ def cmd_query(args, content: bool) -> None:
                             result = models.status(paths.data, settings, claude_dir / "agents")
                             stale = result is not None and result[0] != "OK"
                         if not stale and onboarding is not None:
-                            stale = bool(onboarding.stale_claude_agents(claude_dir / "agents")
+                            stale = bool(getattr(onboarding, "refreshable_claude_agents",
+                                                     onboarding.stale_claude_agents)(claude_dir / "agents")
                                          or getattr(onboarding, "stale_claude_skills", lambda d: [])(claude_dir))
                     if stale:
                         stale_agents = True
@@ -2264,7 +2369,8 @@ def cmd_query(args, content: bool) -> None:
                 checks = codex_hooks.statuses()
                 # The model/effort line cannot be fixed by the engine; only hooks and
                 # workers count as something `update` repairs.
-                if any(level != "OK" for level, _message in
+                # (an INFO worker line = files the user edited; update keeps them)
+                if any(level in ("WARN", "FAIL") for level, _message in
                        (checks[0], checks[-1])):
                     stale_agents = True
             if stale_agents:
@@ -2381,6 +2487,10 @@ def cmd_reinforce(args) -> None:
         nid, error = graph.resolve(target)
         if error and target.strip().casefold() in NO_NOTES_WORDS:
             continue  # `reinforce --task X none`: an agent saying no note helped
+        if error == "missing" and graph._is_skipped(target):
+            print(f"[[{target}]] belongs to the orchestration layer, which is off in this "
+                  f"session ({graph.layer_off_cause()}); not counted")
+            continue
         if error:
             sys.exit(f"[[{target}]] {error}")
         if nid not in ids:
@@ -2813,6 +2923,9 @@ def apply_decay(graph: "Graph", rate: float) -> tuple[int, int]:
     MIN_LEARNED and restart the auto-decay interval. Returns (edges before, dropped)."""
     kept = {}
     for key, delta in graph.own_learned.items():
+        if key[0] in graph.skipped_ids or key[1] in graph.skipped_ids:
+            kept[key] = delta  # layer off: not weakened or dropped, they are not in play
+            continue
         delta *= 1.0 - rate
         if abs(delta) >= MIN_LEARNED:
             kept[key] = delta
@@ -2910,7 +3023,7 @@ def cmd_show(args) -> None:
     graph = Graph()
     nid, error = graph.resolve(args.note)
     if error:
-        sys.exit(f"[[{args.note}]] {error}")
+        sys.exit(graph.not_found(args.note, error))
     note = graph.notes[nid]
     if args.body:
         print(note.body.rstrip())
@@ -3067,12 +3180,13 @@ def cmd_lint(_args, paths: Paths | None = None) -> None:
     warnings_early: list[str] = []
     for a, b in graph.learned:
         for nid in (a, b):
-            if nid not in graph.notes:
+            if nid not in graph.notes and nid not in graph.skipped_ids:
                 files = ", ".join(graph.learned_files.get((a, b), []))
                 warnings_early.append(f"learned edge {a}|{b}: {nid} missing (ignored; in {files}, "
                                       "pruned by that computer's next reinforce)")
     warnings = warnings_early + [f"{nid}: orphan (no edges)" for nid, adj in graph.adjacency.items()
-                if not adj and not graph.notes[nid].core]
+                if not adj and not graph.notes[nid].core
+                and nid not in graph.skipped_neighbours]
     warnings += [f"{nid}: no frontmatter" for nid, n in graph.notes.items() if not n.meta]
     for nid, note in graph.notes.items():
         if note.meta.get("type") != "task":

@@ -81,7 +81,9 @@ class TestDoctorCodex(unittest.TestCase):
         self.assertEqual(status, "WARN")
         self.assertIn("worker-medium.toml missing", msg)
         (self.home / "agents" / "worker-medium.toml").write_text("name = 'x'\n", encoding="utf-8")
-        self.assertIn("worker-medium.toml differs", codex_hooks.workers_status(self.home / "agents")[1])
+        status, msg = codex_hooks.workers_status(self.home / "agents")
+        self.assertEqual(status, "INFO")  # edited by the user: update keeps it, so not a WARN
+        self.assertIn("worker-medium.toml", msg)
 
     def test_unresolvable_cmd_shim_warns(self):
         shim = self.tmp / "codex.cmd"

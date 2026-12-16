@@ -8,7 +8,7 @@ Motor herkese açıktır ve içinde kişisel bilgi yoktur. Notlarınız sizin sa
 
 ## 5 dakikada deneyin (yalnızca hafıza)
 
-Yalnızca hafıza istiyor, iş ajanları istemiyorsanız. Python 3.11+ ve git gerekir. Veri klasörü başka bir git deposunun içinde olmamalıdır.
+Yalnızca hafıza istiyor, iş ajanları istemiyorsanız. Python 3.10+ (3.11+ yalnızca Codex `config.toml` ayarları için) ve git gerekir. Veri klasörü başka bir git deposunun içinde olmamalıdır.
 
 ```
 git clone https://github.com/Eazy-K/vault-engine vault-engine

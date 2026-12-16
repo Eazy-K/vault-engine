@@ -8,7 +8,7 @@ The engine is public and contains no personal data. Your notes live in a separat
 
 ## Try it in 5 minutes (memory only)
 
-Want only the memory, without worker agents? Needs Python 3.11+ and git. The data folder must not be inside another git repo.
+Want only the memory, without worker agents? Needs Python 3.10+ (3.11+ only for the Codex `config.toml` settings) and git. The data folder must not be inside another git repo.
 
 ```
 git clone https://github.com/Eazy-K/vault-engine vault-engine

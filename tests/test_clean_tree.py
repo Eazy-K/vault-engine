@@ -152,6 +152,29 @@ class TestCommitOwnFiles(RepoCase):
         self.assertIn("not committed", buf.getvalue())
         self.assertIn("commit -m", buf.getvalue())
 
+    def test_failed_commit_leaves_the_index_as_found_and_gives_a_one_line_reason(self):
+        write(self.data / "notes" / "mine.md", "# mine\n")
+        git(["add", "notes/mine.md"], self.data)
+        write(self.data / "vault.config.json", "{}\n")
+        for key in ("user.name", "user.email"):
+            git(["config", key, ""], self.data)
+        env = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+               "GIT_AUTHOR_NAME": "", "GIT_AUTHOR_EMAIL": "", "GIT_COMMITTER_NAME": "",
+               "GIT_COMMITTER_EMAIL": "", "EMAIL": ""}
+        with mock.patch.dict(os.environ, env):
+            git(["config", "--unset", "user.name"], self.data)
+            git(["config", "--unset", "user.email"], self.data)
+            git(["config", "user.useConfigOnly", "true"], self.data)
+            outcome = graph.commit_own_files(self.data, ["vault.config.json"], "chore: x")
+        self.assertEqual(outcome[0], "failed")
+        self.assertNotIn("\n", outcome[1])
+        self.assertIn("user.name", outcome[1])
+        self.assertEqual(sorted(porcelain(self.data)), ["?? vault.config.json", "A  notes/mine.md"])
+        with redirect_stdout(StringIO()) as buf:
+            graph.report_commit(self.data, ["vault.config.json"], outcome)
+        self.assertEqual(len(buf.getvalue().strip().splitlines()), 1)
+        self.assertIn("commit it yourself", buf.getvalue())
+
     def test_git_status_lists_paths_or_none(self):
         write(self.data / "a b.md", "x\n")
         self.assertEqual(graph.git_status(self.data), ["a b.md"])

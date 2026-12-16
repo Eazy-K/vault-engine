@@ -196,8 +196,12 @@ def cmd_codex_hooks(args: argparse.Namespace) -> None:
     if getattr(args, "ack_deny", False):
         ack_deny()
         return
-    if args.install and g.install_profile_or_full() == "memory":
-        g.refuse_on_memory_profile(g.resolve_data_dir(), "codex-hooks --install",
+    if args.install:
+        try:
+            profile_data = g.resolve_data_dir()
+        except SystemExit:
+            profile_data = None  # no data dir resolves: nothing to read, full as before
+        g.refuse_on_memory_profile(profile_data, "codex-hooks --install",
                                    getattr(args, "force", False))
     hooks_path = Path(args.hooks).expanduser() if args.hooks else codex_home() / "hooks.json"
     agents_dir = Path(args.agents_dir).expanduser() if args.agents_dir else codex_home() / "agents"
@@ -250,6 +254,29 @@ def cmd_codex_hooks(args: argparse.Namespace) -> None:
         print(f"  updated worker: {path}")
     for path in skipped:
         print(f"  kept customized worker: {path}")
+
+
+def leftovers(hooks_path: Path | None = None, agents_dir: Path | None = None
+              ) -> tuple[list[str], list[str]]:
+    """(hook entries, worker files) the engine's `codex-hooks --install` put in the
+    Codex home and that are still there: "<script> (<event>)" per HOOK_LIST entry found
+    in hooks.json (same filename match as the installer), and the shipped worker-*.toml
+    names found in the agents dir. Only memory-profile doctor calls this; the memory
+    profile installs none of them."""
+    hooks_path = hooks_path or (codex_home() / "hooks.json")
+    agents_dir = agents_dir or (codex_home() / "agents")
+    settings = _load_json(hooks_path) or {}
+    actual = settings.get("hooks", {})
+    found = []
+    for event, filename, _matcher in HOOK_LIST:
+        entries = actual.get(event, []) if isinstance(actual, dict) else []
+        if any(filename in str(handler.get("command", ""))
+               for entry in entries if isinstance(entry, dict)
+               for handler in (entry.get("hooks") if isinstance(entry.get("hooks"), list) else [])
+               if isinstance(handler, dict)):
+            found.append(f"{filename} ({event})")
+    workers = [p.name for p in sorted(AGENTS_DIR.glob("worker-*.toml")) if (agents_dir / p.name).exists()]
+    return found, workers
 
 
 def hooks_status(hooks_path: Path | None = None) -> tuple[str, str]:
@@ -422,21 +449,26 @@ def workers_status(agents_dir: Path | None = None) -> tuple[str, str]:
     expected = sorted(AGENTS_DIR.glob("worker-*.toml"))
     if not expected:
         return "OK", "no Codex worker profiles are shipped"
-    stale = []
+    stale, edited = [], []
     for source in expected:
-        target = agents_dir / source.name
-        if not target.exists():
+        state = _agent_state(source, agents_dir / source.name)  # same test the updater uses
+        if state == "missing":
             stale.append(f"{source.name} missing")
-        else:
-            current = target.read_bytes().replace(b"\r\n", b"\n")
-            shipped = source.read_bytes().replace(b"\r\n", b"\n")
-            if current != shipped:
-                stale.append(f"{source.name} differs")
+        elif state == "old":
+            stale.append(f"{source.name} differs")
+        elif state == "custom":
+            edited.append(source.name)
     if stale:
-        return "WARN", (f"Codex worker profiles missing or customized in {agents_dir}: "
+        extra = (f"; also edited by you and kept by update: {', '.join(edited)}" if edited else "")
+        return "WARN", (f"Codex worker profiles missing or out of date in {agents_dir}: "
                          f"{', '.join(stale)}; run `{g.update_all_command()}` (refreshes unedited "
                          f"files, keeps customized ones; manual: review customized ones "
-                         f"against {AGENTS_DIR})")
+                         f"against {AGENTS_DIR}){extra}")
+    if edited:
+        return "INFO", (f"Codex worker profiles edited by you, kept by update (not a fault): "
+                         f"{', '.join(edited)} in {agents_dir}; to get the shipped version back, "
+                         f"delete the file and run `{g.update_all_command()}` "
+                         f"(compare with {AGENTS_DIR} first)")
     return "OK", f"Codex worker profiles match engine templates ({agents_dir})"
 
 
