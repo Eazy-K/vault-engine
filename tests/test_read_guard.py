@@ -87,6 +87,40 @@ class TestReadGuard(unittest.TestCase):
         for _ in range(5):
             self.assertPass(self.run_hook(self.call("Bash", command="rm -rf build")))
 
+    @staticmethod
+    def headless(prompt="e4e01f5a-1bcf-44af-8733-b4dc9e2b07bd", **extra):
+        """Stdin shape captured from `claude -p ... --model haiku` (PreToolUse): the
+        same ids as interactive plus permission_mode/effort/model/scratchpad_dir."""
+        payload = {
+            "session_id": "7e86b133-e043-4067-8869-7c27c2eb16d6",
+            "transcript_path": "C:\\x\\7e86b133.jsonl", "cwd": "C:\\tmp\\proj",
+            "scratchpad_dir": "C:\\tmp\\scratch", "prompt_id": prompt,
+            "permission_mode": "bypassPermissions", "effort": {"level": "medium"},
+            "model": "claude-haiku-5-5", "context_window": {"context_window_size": 1000000},
+            "hook_event_name": "PreToolUse", "tool_name": "Read",
+            "tool_input": {"file_path": "C:\\tmp\\proj\\a.txt"}, "tool_use_id": "toolu_01"}
+        payload.update(extra)
+        return payload
+
+    def test_headless_shaped_stdin_denies_fourth_read(self):
+        for _ in range(3):
+            self.assertPass(self.run_hook(self.headless()))
+        self.assertDenied(self.run_hook(self.headless()))
+
+    def test_headless_new_prompt_resets_and_subagent_not_counted(self):
+        for _ in range(3):
+            self.assertPass(self.run_hook(self.headless()))
+        for _ in range(5):
+            self.assertPass(self.run_hook(self.headless(agent_id="a1", agent_type="Explore")))
+        self.assertDenied(self.run_hook(self.headless()))
+        self.assertPass(self.run_hook(self.headless(prompt="another-prompt")))
+
+    def test_headless_inherited_off_switch_is_silent(self):
+        # A harness that exports VAULT_READ_GUARD=off into `claude -p` disables the
+        # hook (this is what made it look dead in a headless run).
+        for _ in range(6):
+            self.assertPass(self.run_hook(self.headless(), {"VAULT_READ_GUARD": "off"}))
+
     def test_off_switch(self):
         for _ in range(6):
             self.assertPass(self.run_hook(self.call(), {"VAULT_READ_GUARD": "off"}))

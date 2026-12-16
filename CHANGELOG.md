@@ -19,6 +19,10 @@ All notable changes to vault-engine. Versions follow [SemVer](https://semver.org
 - The orchestration paragraph moved out of the static `templates/AGENTS.md` (template revision 17, also in `AGENTS.memory.md`, so `update` offers the new text). It reaches a full-profile session with orchestration active through the core note `standards/orchestration` and the new SessionStart hook; run `update --all` once per computer to install that hook (`doctor` warns until then).
 - `standards/vault-notes.md`: the status and lessons update is delegated to `worker-low` only when the orchestration layer is in use.
 
+### Fixed
+- `read-guard` in headless Claude Code (`claude -p`): verified that headless PreToolUse stdin carries the same `session_id`/`prompt_id` as interactive, so the budget (deny on the 4th read) works there; the earlier "no denial" came from `VAULT_READ_GUARD=off` being exported into the calling environment. New tests use the captured headless stdin shape (deny on 4th read, new prompt resets, subagent not counted, inherited off switch). `delegation-warn` shares the same id logic and has no headless gap.
+- Codex hook approval is now visible: `doctor` reads Codex's `[hooks.state]` trust entries in `config.toml`, recomputes the hash of every engine hook in `hooks.json` and warns (naming the hook and the fix, `/hooks` inside Codex) when a hook has no trust entry or changed since approval, so a new hook such as `orchestration-context.py` no longer stays silently unapproved; `codex-hooks --install` (and `update`) print an approval reminder when they wrote a new or changed hook. Nothing is reported under the memory profile. `test_memory_profile` ignores the channel line (it carries the git branch name).
+
 ## [0.21.0] - 2026-12-14
 
 ### Added
