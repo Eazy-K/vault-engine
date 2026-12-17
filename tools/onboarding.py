@@ -36,8 +36,6 @@ FEEDBACK_EXPLAIN = {
     "reports": "reports: counters + filtered template friction reports are sent",
 }
 
-USER_LEVEL_CODEX_LINE = "Context and rules are in {agents}, read it first and follow it."
-
 SKELETON_MARKER = "<!-- vault:skeleton -->"
 
 
@@ -940,9 +938,10 @@ def _setup_user_level(data: Path) -> None:
     line = _routing_line(data)
     for claude_dir in claude_dirs.targets():
         _append_if_missing(claude_dir / "CLAUDE.md", line)
-    codex_line = USER_LEVEL_CODEX_LINE.format(agents=f"{data.as_posix()}/AGENTS.md")
-    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
-    _append_if_missing(codex_home / "AGENTS.md", codex_line)
+    # Codex gets the vault pointer from its SessionStart hook (codex-hooks --install), in
+    # recognised folders only; a line in ~/.codex/AGENTS.md would reach every folder.
+    print("  note: nothing is written for Codex; its vault pointer comes from the "
+          "SessionStart hook (`codex-hooks --install`, or `update --all`)")
 
 
 def cmd_setup(args: argparse.Namespace) -> None:
@@ -1657,6 +1656,20 @@ def cmd_doctor(args: argparse.Namespace) -> None:
     except Exception:  # an unreadable folder must not hide the other checks
         pass
 
+    if memory_only:
+        # the memory profile installs one Codex hook entry: the vault pointer
+        codex_hooks = sys.modules.get("codex_hooks")
+        if codex_hooks is not None and codex_hooks.codex_home().is_dir():
+            check(*codex_hooks.hooks_status(hook_list=codex_hooks.MEMORY_HOOK_LIST))
+            check(*codex_hooks.trust_status(hook_list=codex_hooks.MEMORY_HOOK_LIST))
+        user_config = sys.modules.get("user_config")
+        if user_config is not None and data is not None:
+            try:
+                for result in user_config.pointer_statuses(g.Paths(g.ENGINE, data)):
+                    check(*result)
+            except Exception as exc:  # must not hide the other checks
+                check("WARN", f"vault pointer check failed ({exc}); manual: fix the error, "
+                              "then rerun doctor")
     if not memory_only:
         codex_hooks = sys.modules.get("codex_hooks")
         codex_home = codex_hooks.codex_home() if codex_hooks is not None else None
@@ -2103,7 +2116,7 @@ def register(sub: argparse._SubParsersAction) -> None:
 
     p = sub.add_parser("setup", help="wire env vars, agents and routing to this engine")
     p.add_argument("--data", help="data dir (default: resolve_data_dir())")
-    p.add_argument("--user-level", action="store_true", help="also wire ~/.claude (or $CLAUDE_CONFIG_DIR) and ~/.codex")
+    p.add_argument("--user-level", action="store_true", help="also wire ~/.claude (or $CLAUDE_CONFIG_DIR); Codex needs nothing here")
     p.add_argument("--no-env", action="store_true")
     p.add_argument("--no-agents", action="store_true")
     p.add_argument("--no-routing", action="store_true")

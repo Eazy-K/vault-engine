@@ -1017,9 +1017,46 @@ def has_drift(paths: g.Paths) -> bool:
     return any(item.status == "drift" for item in evaluate(paths, only_existing_homes=True))
 
 
+def cleanup_pointer(paths: g.Paths, write: bool, home: Path | None = None) -> list[str]:
+    """The old always-on vault pointer, removed (write=True) or just listed: the exact
+    line `setup --user-level` wrote into <CODEX_HOME>/AGENTS.md, and the old pointer line
+    inside the engine block of <CODEX_HOME>/config.toml. Nothing else is touched or
+    installed, so this is safe under the memory profile. Never creates ~/.codex."""
+    home = home or codex_home()
+    lines: list[str] = []
+    if not home.is_dir():
+        return lines
+    state, target = user_level_state(paths, home)
+    if state in ("exact", "both"):
+        if write:
+            _file, saved = remove_user_level_pointer(paths, home)
+            lines.append(f"removed the vault pointer line from {target}"
+                         + (f" (backup: {saved})" if saved else ""))
+        else:
+            lines.append(f"would remove the vault pointer line from {target}")
+    item = plan_block_pointer_strip(home)
+    if item is not None and item.status == "error":
+        lines.append(f"ERROR {item.target}: {item.message}")
+    elif item is not None:
+        if write:
+            (_item, saved), = install([item])
+            lines.append(f"removed the old vault pointer from the engine block in {item.target}"
+                         + (f" (backup: {saved})" if saved else ""))
+        else:
+            lines.append(f"would remove the old vault pointer from the engine block in {item.target}")
+    return lines
+
+
 def cmd_user_config(args: argparse.Namespace) -> None:
     data = Path(args.data).expanduser().resolve() if args.data else g.resolve_data_dir()
     paths = g.Paths(g.ENGINE, data)
+    if getattr(args, "cleanup_pointer", False):
+        done = cleanup_pointer(paths, write=bool(args.install))
+        for line in done:
+            print(line)
+        if not done:
+            print("user-config: no old vault pointer to remove")
+        sys.exit(1 if any(l.startswith("ERROR") for l in done) else 0)
     items = evaluate(paths)
     if not items:
         print("user-config: no config templates (nothing in defaults/config or <data>/config)")
@@ -1054,6 +1091,11 @@ def register(sub: argparse._SubParsersAction) -> None:
                         help="report drift, exit 1 if any (default)")
     parser.add_argument("--install", action="store_true",
                         help="apply the templates, backing up each file before its first change")
+    parser.add_argument("--cleanup-pointer", action="store_true",
+                        help="only remove the old always-on Codex vault pointer (the line "
+                             "setup --user-level wrote into ~/.codex/AGENTS.md, and the old "
+                             "line in the engine block of config.toml); with --install it "
+                             "writes, without it it only lists; works on every profile")
     parser.add_argument("--force", action="store_true",
                         help="let --install run even when the vault is on the memory profile")
     parser.add_argument("--data", help="data dir (default: resolve_data_dir())")

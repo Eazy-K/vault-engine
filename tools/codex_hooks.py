@@ -428,6 +428,26 @@ def trust_status(hooks_path: Path | None = None, config_path: Path | None = None
                   "(hash match; a Codex format change would show as 'changed')")
 
 
+def pointer_hook_warning(hooks_path: Path | None = None,
+                         config_path: Path | None = None) -> str | None:
+    """One line when Codex will skip the vault-pointer hook because it is not approved
+    (so Codex sessions start without the vault pointer); None when it is approved, not
+    installed, or approval cannot be determined. Never raises. Shown by `context` and
+    `codex-worker`, outside `doctor`."""
+    try:
+        home = codex_home()
+        if hooks_path is None and not home.is_dir():
+            return None
+        pending = untrusted_hooks(hooks_path, config_path, MEMORY_HOOK_LIST)
+    except Exception:
+        return None
+    if not pending:
+        return None
+    why = "; ".join(f"{name}: {reason}" for name, reason in pending)
+    return (f"Codex has not approved the vault-pointer hook ({why}), so Codex starts "
+            f"sessions without the vault pointer; fix: open Codex and run /hooks")
+
+
 def _root_toml_values(path: Path) -> dict[str, str]:
     """Read string-valued root TOML settings without a third-party dependency."""
     values: dict[str, str] = {}

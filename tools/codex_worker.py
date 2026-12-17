@@ -368,6 +368,15 @@ def log_codex_exec(wt: Path, events: dict, codex_rc, profile: str | None = None)
         pass
 
 
+def _pointer_hook_warning() -> str | None:
+    """Why Codex would start without the vault pointer (hook not approved); never blocks."""
+    try:
+        import codex_hooks
+        return codex_hooks.pointer_hook_warning()
+    except Exception:
+        return None
+
+
 def _run(args) -> dict | None:
     if bool(args.task) == bool(args.prompt_file):
         raise WorkerError("give exactly one of --task or --prompt-file")
@@ -401,6 +410,9 @@ def _run(args) -> dict | None:
         print("Command:\n" + " ".join(f'"{a}"' if " " in a else a for a in argv) + " < prompt.md\n")
         print("Prompt:\n" + prompt)
         return None
+    unapproved = _pointer_hook_warning()
+    if unapproved:
+        print(f"codex-worker: WARNING: {unapproved}", file=sys.stderr)
     out.mkdir(parents=True, exist_ok=True)
     (out / "prompt.md").write_text(prompt, encoding="utf-8", newline="\n")
     start = time.time()
