@@ -105,9 +105,9 @@ class TestProfileReader(Base):
 
 
 class TestInitProfile(Base):
-    def test_default_init_has_no_memory_profile_and_full_template(self):
+    def test_explicit_full_init_has_no_memory_profile_and_full_template(self):
         target = self.tmp / "full"
-        self.init(target)
+        self.init(target, profile="full")
         config = json.loads((target / "vault.config.json").read_text(encoding="utf-8"))
         self.assertNotEqual(config.get("profile"), "memory")
         self.assertNotIn("**Orchestration:**", (target / "AGENTS.md").read_text(encoding="utf-8"))  # moved to the SessionStart hook
@@ -410,7 +410,7 @@ class TestDoctorMemory(Base):
 
     def test_full_profile_still_warns(self):
         data = self.tmp / "data"
-        self.init(data)
+        self.init(data, profile="full")
         (self.home / ".claude").mkdir()
         self.assertIn("agent-guard", self.doctor(data))
 
