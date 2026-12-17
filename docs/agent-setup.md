@@ -126,7 +126,7 @@ rules and their hooks). Memory is the default: `init` without `--profile` on a n
 folder installs it. For the full install, add `--profile full` to the `init` command above;
 `setup` and `claude-hooks --install` then install what that profile needs. The profile is
 saved as `"profile"` in `vault.config.json` and can be switched later (memory to full:
-re-run `init <data> --profile full`, then `setup` and `claude-hooks --install`; see
+re-run `init <data> --profile full --yes`, then `update --all --apply-agents` on each computer; see
 `--profile` under "Setup" and "Switching to memory" in `docs/commands.md`). An existing
 vault keeps its profile.
 
@@ -215,10 +215,13 @@ Explain: this tells your coding agent(s) where the engine and the notes live.
 python "<projects folder>/vault-engine/tools/graph.py" setup --data "<projects folder>/vault" --yes
 ```
 
-Codex needs nothing extra here: it gets the "read the vault's `AGENTS.md` first" instruction
-from the `orchestration-context.py` SessionStart hook (`codex-hooks --install`, or
-`update --all`; approve it once with `/hooks` inside Codex), and only in a folder the engine
-recognises. Do not tell Codex users to run `setup --user-level`: it no longer writes
+If the user works with Codex, also run `codex-hooks --install` now. `setup` does not do it. It installs the
+`orchestration-context.py` SessionStart hook into `~/.codex/hooks.json`; that hook gives
+Codex the "read the vault's `AGENTS.md` first" instruction, and only in a folder the engine
+recognises. It works in both profiles: under the `memory` profile it installs that one
+entry and no worker profile (the full profile adds the other Codex hooks and the worker
+profiles). Then the user approves the new hook once with `/hooks` inside Codex; until then
+Codex starts without the instruction (`doctor` warns). Do not tell Codex users to run `setup --user-level`: it no longer writes
 `~/.codex/AGENTS.md` (a line there would reach every folder). It still adds the routing line
 to `~/.claude/CLAUDE.md` for Claude Code, if the user wants Claude to find the vault in every
 folder. `update --all` removes the line an older `--user-level` wrote into
@@ -345,8 +348,12 @@ End with a short, plain-language summary covering:
   profile) and keeps the memory-layer pieces. A second run changes nothing. It never removes
   an edited worker file, `model`/`effortLevel` from `models --apply`, keys merged from the
   vault's `config/claude/settings.json`, `tool_output_token_limit`, the Codex `[hooks.state]`
-  trust entries, `*.bak` files, the routing lines of step 4, environment variables, the engine
-  and data folders or any hook or agent the user added; it lists them, and the numbered steps
+  trust entries, `*.bak` files, the `@…/AGENTS.md` routing line in a `CLAUDE.md` (step 4), the
+  data repo's `core.hooksPath` that points at the engine's `tools/hooks`, environment
+  variables, the engine and data folders or any hook or agent the user added; it lists them
+  (the routing line and `core.hooksPath` only when it finds them), prints an `ERROR` line and
+  exits with code 1 for a file it could not read or edit safely (for example `config.toml` on
+  Python 3.10), and the numbered steps
   below are how to remove them by hand (they also work without the command; do them in this
   order, so no hook is left pointing at a deleted engine folder). The lists below
   are what `setup`, `claude-hooks --install`, `codex-hooks --install`, `user-config --install`
@@ -407,8 +414,9 @@ End with a short, plain-language summary covering:
      `setx VAULT_ENGINE ""` does not remove it. macOS/Linux: delete the
      `# >>> vault-engine >>>` … `# <<< vault-engine <<<` block from the shell startup file
      Step 6 named.
-  6. Only now delete the engine folder and the data folder (their notes are not
-     recoverable unless backed up).
+  6. In the data repo run `git config --unset core.hooksPath` (`init` pointed it at the
+     engine's `tools/hooks`). Only now delete the engine folder and the data folder (their
+     notes are not recoverable unless backed up).
   7. Optionally delete the GitHub backup with `gh repo delete <name>`.
 
 ---
@@ -425,7 +433,10 @@ available, want me to check what changed?"). If they agree:
    (`update --yes` does the same but leaves `~/.claude` and `~/.codex` alone). It then runs
    the new version's `migrate`, `setup` (never environment variables or shell startup
    files), the `AGENTS.md` check, Claude subagent files, Codex workers, Claude Code hooks,
-   model settings, Codex hooks and finally `doctor`, and lists every change. The same
+   model settings, Codex hooks, the user config, the removal of the old Codex pointer line
+   and finally `doctor`, and lists every change (under the `memory` profile the agents,
+   models and user-config steps are skipped and the Codex step installs only the vault-pointer
+   hook). The same
    single command works on the dev channel (engine on `main`): with a clean tree it
    fast-forwards from origin first; on another branch, with local changes or a diverged
    `main` it stops and prints the exact fix command. Never update the engine by hand
@@ -496,8 +507,7 @@ after step 2.
    python "<projects folder>/vault-engine/tools/graph.py" doctor
    ```
    `migrate` updates the data repo's settings and makes one commit there with only its
-   own changes (it never pushes). `setup` is the same as in Step 6 (add `--user-level` if
-   the user works with Codex). On macOS/Linux it now also writes the environment
+   own changes (it never pushes). `setup` is the same as in Step 6. On macOS/Linux it now also writes the environment
    variables into the shell startup file.
 6. Go through the `WARN` lines `doctor` prints; each one names its fix. For example, if
    it says the vault CI runs the engine at `@main` or an older tag, run
@@ -563,8 +573,9 @@ after step 2.
 
 ## Optional — block expensive subagents, warn on context size (Claude Code)
 
-Only if the user works in Claude Code. This installs four things into Claude Code's
-`settings.json`: nothing is written until `--install` is passed.
+Only if the user works in Claude Code. This installs the hooks and the status line listed below into Claude Code's
+`settings.json`; under the `memory` profile only `reinforce-check`, `git-guard` and the status
+line. Nothing is written until `--install` is passed.
 
 ```
 python "<projects folder>/vault-engine/tools/graph.py" claude-hooks
@@ -720,8 +731,9 @@ This backs up any existing `settings.json` first (`.bak-YYYYMMDD`) and merges in
   **only if `settings.json` has no `statusLine` configured yet**; an existing one is
   left untouched (the installer prints a note when this happens).
 
-None of these touch any other hook or setting already there. `doctor` warns if any of
-any of the hooks isn't installed.
+None of these touch any other hook or setting already there. `doctor` warns if one of the
+hooks the installed profile needs is not installed (under `memory`, only the three above;
+the orchestration hooks are not expected there).
 
 Codex counterpart (`python tools/graph.py codex-hooks --install`, also done by `update --all`):
 the Codex `PreToolUse` `agent-guard` denies spawning a subagent unless `agent_type` is
@@ -794,7 +806,7 @@ is Claude-only: the Codex guard does not allow it. The sound-aware viewer is the
 ### worker-advisor (Claude Code)
 
 `tools/claude-agents/worker-advisor.md` is an independent advisor with a clean context (default model
-`fable`, effort `high`, turn cap 30) for strategy, direction and review questions that the orchestrator
+`fable`, effort `medium`, turn cap 30) for strategy, direction and review questions that the orchestrator
 delegates explicitly. It challenges the brief, and may write deliverables only into the output folder named in
 its brief (tools: `Read`, `Grep`, `Glob`, `Write`, `WebFetch`, `WebSearch`; no `Edit`, no `Bash`). Change its model with
 `models --worker-advisor <model>` / `--worker-advisor-effort <level>`. Claude-only: the Codex guard does not allow it.

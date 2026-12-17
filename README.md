@@ -35,6 +35,7 @@ What these change outside the data folder, so you know what is on your machine a
 - `setup` saves two user environment variables, `VAULT_ENGINE` and `VAULT_DATA` (Windows: `setx`; macOS/Linux: a marked `# >>> vault-engine >>>` block in your shell startup file). Open a new terminal afterwards. Undo: delete the two variables (Windows: `reg delete HKCU\Environment /v VAULT_DATA /f`, same for `VAULT_ENGINE`) or delete that block. `--no-env` skips this step.
 - `setup` writes a one-line `CLAUDE.md` (`@<data-folder>/AGENTS.md`) into the folder that holds your clone, so agents started in sibling project folders find the notes. It skips that folder if it is itself a git repo or already has a `CLAUDE.md`. Undo: delete the file.
 - `claude-hooks --install` is optional. It adds three entries to `settings.json` in your Claude Code config folder (`~/.claude`): a reminder to run `reinforce` at the end of a task, a guard against force push and `--no-verify`, and a status line. Without it the memory loop still works. Undo: remove those entries from the file.
+- `codex-hooks --install` is only for Codex users and is optional. It adds one SessionStart entry to `hooks.json` in your Codex config folder (`~/.codex`) that tells Codex to read your notes first; approve it once with `/hooks` inside Codex. Undo: remove that entry.
 - No worker agents, skills or orchestration rules are installed and no other file in your home folder is changed.
 
 The onboarding questions (`graph.py onboard`) are optional for the demo; `doctor` only reminds you that the profile is not filled yet. For the full install, see below and [docs/agent-setup.md](docs/agent-setup.md).
@@ -45,7 +46,7 @@ You need an AI coding agent installed and logged in. Paste this to it:
 
 > Install vault-engine for me: read docs/agent-setup.md in https://github.com/Eazy-K/vault-engine and follow it step by step, asking me before each change.
 
-Memory is the default. The orchestration layer (worker agents, delegation rules, hooks) is an optional second step: the agent asks you, and adds `--profile full` to `init` if you say yes. You can also turn it on later with `python vault-engine/tools/graph.py init <data-folder> --profile full --yes`, then `setup` and `claude-hooks --install`.
+Memory is the default. The orchestration layer (worker agents, delegation rules, hooks) is an optional second step: the agent asks you, and adds `--profile full` to `init` if you say yes. If you use Codex, it also runs `codex-hooks --install`, and you approve that hook once with `/hooks` inside Codex. You can also turn it on later with `python vault-engine/tools/graph.py init <data-folder> --profile full --yes`, then `update --all --apply-agents` (installs the worker agents and hooks and replaces `AGENTS.md`).
 
 The agent checks what is on your computer and asks before installing anything or creating any account. It creates two folders (the engine and your notes), can set up a *private* GitHub backup of your notes, and asks a few short questions about how you like to work: language, level of detail, and when it should double-check with you. It explains each step first. You only answer yes or no.
 
