@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
-"""SessionStart hook for Codex: injects the orchestration rule as additional developer
-context while the orchestration layer is active, and nothing otherwise.
+"""SessionStart hook for Codex: injects two independent texts as additional developer
+context. (1) The vault pointer ("read <data>/AGENTS.md first"), whenever the session's
+start folder is recognised (orch_gate.in_scope), whatever the profile and VAULT_ORCH;
+an unrecognised folder gets nothing, and scope that cannot be determined counts as
+recognised (fail open, like the gate). (2) The orchestration rule, only while the
+orchestration layer is active (orch_gate.active). Each text has its own resume marker.
+Under VAULT_ORCH=off or the memory profile only the pointer arrives.
 
 The rule used to be part of the static `developer_instructions` string in
 ~/.codex/config.toml, which Codex always reads. It lives in
 defaults/config/codex/orchestration-instructions.md now (a file at
 <VAULT_DATA>/config/codex/orchestration-instructions.md replaces it, like the other
 templates under config/); with VAULT_ORCH=off, or a data dir whose profile is
-memory, this prints nothing, so a Codex session starts "blank" while the memory
-instructions (developer_instructions) stay.
+memory, the rule is not printed, so a Codex session starts without it.
 
 Output shape is the documented Codex one (SessionStart,
 hookSpecificOutput.additionalContext; same shape as the UserPromptSubmit hook).
-On a resume whose rollout already holds the rule nothing is injected again (every
+On a resume whose rollout already holds a piece that piece is not injected again (every
 resume would otherwise add one more copy to the history); startup, clear and compact
 always inject (compact rewrote the history), and so does a resume whose history lacks
-the rule (the session started with the layer off) or whose rollout cannot be read.
+it (the session started with the layer off) or whose rollout cannot be read.
 Spawned subagents are skipped (detected from the rollout's first record, like the
 other Codex hooks): workers must not be told to delegate. Any error prints nothing
 and exits 0; a bug here can never block a session from starting."""
@@ -28,6 +32,8 @@ from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parent.parent.parent
 RULE_REL = "config/codex/orchestration-instructions.md"
+# the line the static developer_instructions block used to carry in every folder
+POINTER_TEMPLATE = "Vault: read {data}/AGENTS.md first and follow it."
 
 
 def _load_gate():
@@ -106,6 +112,18 @@ def _rule_text(data) -> str:
     return ""
 
 
+def _pointer_text(data) -> str:
+    """The vault pointer (what the static developer_instructions block used to say).
+    Empty when there is no data folder to point at."""
+    if not data:
+        return ""
+    try:
+        folder = Path(data).expanduser().resolve().as_posix()
+    except (OSError, ValueError):
+        return ""
+    return POINTER_TEMPLATE.format(data=folder)
+
+
 def main() -> None:
     try:
         try:
@@ -113,12 +131,15 @@ def main() -> None:
         except (OSError, UnicodeError, ValueError):
             payload = {}
         gate = None
+        scope, active = True, True  # fail-safe: a broken gate means recognised and active
         try:
             gate = _load_gate()
-            active = bool(gate.active(start=gate.codex_start(payload)))
+            start = gate.codex_start(payload)
+            scope = bool(gate.in_scope(start, gate.data_dir_from_env()))
+            active = bool(gate.active(start=start))
         except Exception:
-            active = True  # fail-safe: a broken gate means the layer is active
-        if not active:
+            pass
+        if not scope and not active:
             return
         if isinstance(payload, dict) and (
                 payload.get("agent_id") or _is_subagent_rollout(payload.get("transcript_path"))):
@@ -127,21 +148,31 @@ def main() -> None:
             data = gate.data_dir_from_env() if gate else os.environ.get("VAULT_DATA")
         except Exception:
             data = os.environ.get("VAULT_DATA")
-        text = _rule_text(data)
+        # two independent conditions: the pointer follows the folder only (any profile,
+        # VAULT_ORCH included), the rule follows the whole orchestration gate
+        pieces = []
+        if scope or active:
+            pieces.append(_pointer_text(data))
+        if active:
+            pieces.append(_rule_text(data))
+        pieces = [p for p in pieces if p]
     except Exception:
         return
-    if not text:
+    resume = isinstance(payload, dict) and payload.get("source") == "resume"
+    kept = []
+    for piece in pieces:
+        try:
+            if resume and _history_has_rule(payload.get("transcript_path"), piece):
+                continue  # this piece is already in the rollout
+        except Exception:
+            pass  # cannot tell: inject
+        kept.append(piece)
+    if not kept:
         return
-    try:
-        if (isinstance(payload, dict) and payload.get("source") == "resume"
-                and _history_has_rule(payload.get("transcript_path"), text)):
-            return
-    except Exception:
-        pass  # cannot tell: inject
     print(json.dumps({
         "hookSpecificOutput": {
             "hookEventName": "SessionStart",
-            "additionalContext": text,
+            "additionalContext": "\n\n".join(kept),
         },
     }))
 

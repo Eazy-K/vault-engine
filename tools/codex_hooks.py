@@ -52,6 +52,11 @@ HOOK_LIST.append(("SubagentStop", "subagent-log.py", None))
 # orchestration layer is active (VAULT_ORCH, see orch_gate.py); it is no longer part
 # of the static developer_instructions in config.toml.
 HOOK_LIST.append(("SessionStart", "orchestration-context.py", SESSION_MATCHER))
+# The memory profile installs this one entry only: the same script delivers the vault
+# pointer ("read AGENTS.md first") in recognised folders whatever the profile; the
+# orchestration rule inside it stays off there because the gate is not active.
+POINTER_HOOK = HOOK_LIST[-1]
+MEMORY_HOOK_LIST = [POINTER_HOOK]
 EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 _SAFE_ARG = re.compile(r"[A-Za-z0-9_./:~+-]+")
 
@@ -126,10 +131,11 @@ def _upsert_hook(settings: dict, event: str, filename: str, matcher: str | None)
     return True
 
 
-def merge(settings: dict) -> tuple[dict, bool]:
-    """Return settings with Codex hooks installed, preserving unrelated entries."""
+def merge(settings: dict, hook_list=None) -> tuple[dict, bool]:
+    """Return settings with Codex hooks installed, preserving unrelated entries.
+    hook_list defaults to every engine hook (MEMORY_HOOK_LIST for the memory profile)."""
     changed = False
-    for event, filename, matcher in HOOK_LIST:
+    for event, filename, matcher in (HOOK_LIST if hook_list is None else hook_list):
         changed = _upsert_hook(settings, event, filename, matcher) or changed
     return settings, changed
 
@@ -196,13 +202,18 @@ def cmd_codex_hooks(args: argparse.Namespace) -> None:
     if getattr(args, "ack_deny", False):
         ack_deny()
         return
+    try:
+        profile_data = g.resolve_data_dir()
+    except SystemExit:
+        profile_data = None  # no data dir resolves: nothing to read, full as before
+    # Memory profile (installed, not the VAULT_ORCH switch): only the vault-pointer hook
+    # entry is installed, no worker profiles; --force installs everything anyway.
+    memory_mode = (g.read_install_profile(profile_data) == "memory"
+                   and not getattr(args, "force", False))
+    if args.install and memory_mode and getattr(args, "agents_only", False):
+        g.refuse_on_memory_profile(profile_data, "codex-hooks --install --agents-only")
     if args.install:
-        try:
-            profile_data = g.resolve_data_dir()
-        except SystemExit:
-            profile_data = None  # no data dir resolves: nothing to read, full as before
-        g.refuse_on_memory_profile(profile_data, "codex-hooks --install",
-                                   getattr(args, "force", False))
+        g.warn_invalid_profile(profile_data, "codex-hooks --install")
     hooks_path = Path(args.hooks).expanduser() if args.hooks else codex_home() / "hooks.json"
     agents_dir = Path(args.agents_dir).expanduser() if args.agents_dir else codex_home() / "agents"
     agents_only = getattr(args, "agents_only", False)
@@ -211,8 +222,8 @@ def cmd_codex_hooks(args: argparse.Namespace) -> None:
         settings = _load_json(hooks_path)
         if settings is None:
             sys.exit(f"codex-hooks: refusing to replace invalid JSON in {hooks_path}")
-        merged, hooks_changed = merge(settings)
-    agent_sources = sorted(AGENTS_DIR.glob("worker-*.toml"))
+        merged, hooks_changed = merge(settings, MEMORY_HOOK_LIST if memory_mode else None)
+    agent_sources = [] if memory_mode else sorted(AGENTS_DIR.glob("worker-*.toml"))
     missing_agents = [p for p in agent_sources if not (agents_dir / p.name).exists()]
     states = {p: _agent_state(p, agents_dir / p.name) for p in agent_sources}
     old_agents = [p for p, st in states.items() if st == "old"]
@@ -247,6 +258,9 @@ def cmd_codex_hooks(args: argparse.Namespace) -> None:
               "open Codex and run /hooks")
     else:
         print(f"  hooks up to date: {hooks_path}")
+    if memory_mode:
+        print("  profile memory: only the vault-pointer hook is installed (no worker profiles)")
+        return
     installed, skipped, updated = _install_agents(agents_dir)
     for path in installed:
         print(f"  installed worker: {path}")
@@ -262,13 +276,16 @@ def leftovers(hooks_path: Path | None = None, agents_dir: Path | None = None
     Codex home and that are still there: "<script> (<event>)" per HOOK_LIST entry found
     in hooks.json (same filename match as the installer), and the shipped worker-*.toml
     names found in the agents dir. Only memory-profile doctor calls this; the memory
-    profile installs none of them."""
+    profile installs none of them except the vault-pointer hook (POINTER_HOOK), which is
+    not listed."""
     hooks_path = hooks_path or (codex_home() / "hooks.json")
     agents_dir = agents_dir or (codex_home() / "agents")
     settings = _load_json(hooks_path) or {}
     actual = settings.get("hooks", {})
     found = []
     for event, filename, _matcher in HOOK_LIST:
+        if (event, filename, _matcher) == POINTER_HOOK:
+            continue
         entries = actual.get(event, []) if isinstance(actual, dict) else []
         if any(filename in str(handler.get("command", ""))
                for entry in entries if isinstance(entry, dict)
@@ -279,13 +296,13 @@ def leftovers(hooks_path: Path | None = None, agents_dir: Path | None = None
     return found, workers
 
 
-def hooks_status(hooks_path: Path | None = None) -> tuple[str, str]:
+def hooks_status(hooks_path: Path | None = None, hook_list=None) -> tuple[str, str]:
     hooks_path = hooks_path or (codex_home() / "hooks.json")
     settings = _load_json(hooks_path)
     if settings is None:
         return "WARN", f"Codex hooks.json is not valid JSON ({hooks_path})"
     actual = settings.get("hooks", {})
-    for event, filename, matcher in HOOK_LIST:
+    for event, filename, matcher in (HOOK_LIST if hook_list is None else hook_list):
         expected_command = _command(HOOKS_DIR / filename)
         entries = actual.get(event, []) if isinstance(actual, dict) else []
         found = any(filename in str(handler.get("command", ""))
@@ -363,8 +380,8 @@ def _trust_entries(config_path: Path) -> dict[str, str] | None:
             if isinstance(v, dict) and isinstance(v.get("trusted_hash"), str)}
 
 
-def untrusted_hooks(hooks_path: Path | None = None,
-                    config_path: Path | None = None) -> list[tuple[str, str]] | None:
+def untrusted_hooks(hooks_path: Path | None = None, config_path: Path | None = None,
+                    hook_list=None) -> list[tuple[str, str]] | None:
     """(hook file, "no trust entry" | "changed since approval") for each engine hook
     in hooks.json that Codex has not approved; None when this cannot be determined
     (config.toml unreadable, no tomllib, hooks.json unreadable). Hooks missing from
@@ -377,7 +394,7 @@ def untrusted_hooks(hooks_path: Path | None = None,
         return None
     actual = settings.get("hooks", {})
     result: list[tuple[str, str]] = []
-    for event, filename, _matcher in HOOK_LIST:
+    for event, filename, _matcher in (HOOK_LIST if hook_list is None else hook_list):
         groups = actual.get(event, []) if isinstance(actual, dict) else []
         for gi, entry in enumerate(groups if isinstance(groups, list) else []):
             handlers = entry.get("hooks", []) if isinstance(entry, dict) else []
@@ -393,11 +410,11 @@ def untrusted_hooks(hooks_path: Path | None = None,
     return result
 
 
-def trust_status(hooks_path: Path | None = None,
-                 config_path: Path | None = None) -> tuple[str, str]:
+def trust_status(hooks_path: Path | None = None, config_path: Path | None = None,
+                 hook_list=None) -> tuple[str, str]:
     """Doctor line for Codex's per-hook approval of the engine hooks."""
     try:
-        missing = untrusted_hooks(hooks_path, config_path)
+        missing = untrusted_hooks(hooks_path, config_path, hook_list)
     except Exception:  # a doctor line must never crash
         missing = None
     if missing is None:
