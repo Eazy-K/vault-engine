@@ -451,8 +451,8 @@ def cmd_init(args: argparse.Namespace) -> None:
         print("     The orchestration layer (worker agents, delegation rules, hooks) is not "
               "installed. To turn it on later:")
         print(f"       python \"{graph_py}\" init \"{target}\" --profile full --yes")
-        print("       then run setup and claude-hooks --install again, and replace AGENTS.md "
-              "with `update --apply-agents`.")
+        print(f"       then python \"{graph_py}\" update --all --apply-agents "
+              "(installs agents and hooks and replaces AGENTS.md).")
     print("  2. fill in your profile with a few questions:")
     print(f"     agent: python \"{graph_py}\" onboard --questions, ask the user, then")
     print(f"            python \"{graph_py}\" onboard --answers <answers.json> --data \"{target}\"")
@@ -1585,9 +1585,11 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         check("WARN", f"{bad_profile}; manual: set it to \"memory\" or \"full\" "
                       f"(or run {_graph_cmd('init <data> --profile memory|full')})")
     if memory_only:
-        check("INFO", "install profile: memory (worker agents, models, Codex hooks and "
-                      "orchestration hooks are intentionally not installed; to enable: "
-                      f"{_graph_cmd('init <data> --profile full')})")
+        check("INFO", "install profile: memory (worker agents, models and orchestration "
+                      "hooks are intentionally not installed; Codex gets only the "
+                      "vault-pointer hook; to enable the rest: "
+                      f"{_graph_cmd('init <data> --profile full')}, then "
+                      f"{_graph_cmd('update --all --apply-agents')})")
     for claude_dir, source in claude_dirs.sources(data):
         settings = claude_dir / "settings.json"
         check("OK", f"Claude config dir: {claude_dir} ({source})")

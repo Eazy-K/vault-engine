@@ -63,14 +63,16 @@ class Base(unittest.TestCase):
             else:
                 os.environ[k] = v
 
-    def run_cmd(self, apply=False, orchestration=False):
+    def run_cmd(self, apply=False, orchestration=False, expect_code=0):
         out = io.StringIO()
         with redirect_stdout(out):
             try:
                 un.cmd_uninstall(Namespace(apply=apply, orchestration=orchestration,
                                            data=str(self.data)))
             except SystemExit as exc:
-                self.assertEqual(exc.code, 0)
+                self.assertEqual(exc.code, expect_code)
+            else:
+                self.fail("cmd_uninstall must end with sys.exit")
         return out.getvalue()
 
     def write_json(self, path, value):
@@ -172,6 +174,40 @@ class ClaudeSettings(Base):
         self.assertIn("cannot read", out)
 
 
+class ExitCodeAndManualNotes(Base):
+    def test_exit_code_1_when_an_error_line_is_printed(self):
+        (self.codex / "config.toml").write_text(
+            f"developer_instructions = \'\'\'\n{uc.BEGIN}\nx\n{uc.END}\n\'\'\'\n", encoding="utf-8", newline="\n")
+        old = uc.tomllib
+        uc.tomllib = None
+        self.addCleanup(setattr, uc, "tomllib", old)
+        for apply in (False, True):
+            out = self.run_cmd(apply=apply, expect_code=1)
+            self.assertIn("ERROR ", out)
+
+    def test_exit_code_0_without_errors(self):
+        self.assertNotIn("ERROR ", self.run_cmd())
+
+    def test_routing_line_in_claude_md_is_listed_not_removed(self):
+        line = f"@{self.data.resolve().as_posix()}/AGENTS.md"
+        claude_md = self.claude / "CLAUDE.md"
+        claude_md.write_text(line + "\n", encoding="utf-8", newline="\n")
+        out = self.run_cmd(apply=True)
+        self.assertEqual(claude_md.read_text(encoding="utf-8"), line + "\n")
+        self.assertIn(f"routing line `{line}` in {claude_md}", out)
+
+    def test_data_repo_hooks_path_is_listed(self):
+        import subprocess
+        subprocess.run(["git", "init", "-q"], cwd=self.data, check=True)
+        self.assertNotIn("core.hooksPath", self.run_cmd())
+        hooks = (graph.ENGINE / "tools" / "hooks").as_posix()
+        subprocess.run(["git", "config", "core.hooksPath", hooks], cwd=self.data, check=True)
+        out = self.run_cmd(apply=True)
+        self.assertIn("core.hooksPath of the data repo", out)
+        subprocess.run(["git", "config", "core.hooksPath", "elsewhere"], cwd=self.data, check=True)
+        self.assertNotIn("core.hooksPath of the data repo", self.run_cmd())
+
+
 class Files(Base):
     def _agents(self):
         agents = self.claude / "agents"
@@ -229,7 +265,7 @@ class Files(Base):
         (self.codex / "rules").mkdir()
         rules = self.codex / "rules" / "default.rules"
         rules.write_text(f'prefix_rule(pattern=["a"])\n\n{uc.BEGIN}\nx\n{uc.END}\n', encoding="utf-8", newline="\n")
-        out = self.run_cmd(apply=True)
+        out = self.run_cmd(apply=True, expect_code=1 if uc.tomllib is None else 0)
         toml = (self.codex / "config.toml").read_text(encoding="utf-8")
         self.assertEqual(rules.read_text(encoding="utf-8"), 'prefix_rule(pattern=["a"])\n')
         if uc.tomllib is None:  # Python 3.10: config.toml is declined, not edited

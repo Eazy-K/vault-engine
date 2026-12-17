@@ -494,7 +494,7 @@ def _claude_hooks_step(engine: Path, data: Path, args) -> None:
         return
     print("\nClaude Code hooks (" + ("reinforce-check, git-guard, status line"
           if g.read_install_profile(data) == "memory"
-          else "agent-guard, context-warn, status line") + ") are missing or out of date:")
+          else "the orchestration hooks, reinforce-check, git-guard, status line") + ") are missing or out of date:")
     _print_step_output(result)
     install = _consent(args, "claude_hooks")
     if not install and not args.yes and g.stdin_is_interactive():

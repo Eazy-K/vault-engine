@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -328,12 +329,53 @@ def _manual_notes(paths: g.Paths | None, claude_dirs_: list[Path], home: Path | 
         if re.search(r"^\s*\[hooks\.state", text, re.M):
             notes.append(f"[hooks.state] trust entries in {config}: remove the tables by hand "
                          "(harmless once the hooks are gone)")
+    if paths is not None:
+        notes += _routing_notes(paths, claude_dirs_)
+        notes += _hooks_path_notes(paths)
     notes.append("environment variables (VAULT_DATA, VAULT_ENGINE, CLAUDE_CONFIG_DIR ...): "
                  "remove them from your shell profile or Windows user variables by hand")
     notes.append(f"the engine folder ({g.ENGINE}) and the data folder: delete them by hand "
                  "when you are done")
     notes.append("any hook or agent you added yourself stays where it is")
     return notes
+
+
+def _routing_notes(paths: g.Paths, claude_dirs_: list[Path]) -> list[str]:
+    """CLAUDE.md files holding the `@<data>/AGENTS.md` routing line that `setup` wrote
+    (project roots; `setup --user-level` for the Claude config dirs). The marked
+    workspace block is removed by uninstall itself; this plain line is not."""
+    line = f"@{paths.data.resolve().as_posix()}/AGENTS.md"
+    files = [r / "CLAUDE.md" for r in g.project_roots(paths)] + [d / "CLAUDE.md" for d in claude_dirs_]
+    notes = []
+    for f in dict.fromkeys(files):
+        try:
+            lines = [l.strip() for l in f.read_text(encoding="utf-8-sig").splitlines()]
+        except OSError:
+            continue
+        if line in lines:
+            notes.append(f"routing line `{line}` in {f}: remove it by hand "
+                         "(delete the file if nothing else is in it)")
+    return notes
+
+
+def _hooks_path_notes(paths: g.Paths) -> list[str]:
+    """The data repo's `core.hooksPath` that `init` pointed at the engine's tools/hooks."""
+    try:
+        out = subprocess.run(["git", "config", "--local", "core.hooksPath"], cwd=paths.data,
+                             capture_output=True, text=True, encoding="utf-8").stdout.strip()
+    except OSError:
+        return []
+    if not out:
+        return []
+    try:
+        same = Path(out).resolve() == (g.ENGINE / "tools" / "hooks").resolve()
+    except OSError:
+        same = False
+    if not same:
+        return []
+    return [f"core.hooksPath of the data repo points at the engine's tools/hooks: run "
+            f"`git -C \"{paths.data}\" config --unset core.hooksPath` before you delete the "
+            "engine folder (a missing hooks folder is ignored by git, but the setting is stale)"]
 
 
 def build(paths: g.Paths | None, selected: set[str]) -> tuple[list[Plan], list[str], list[str]]:
@@ -416,7 +458,7 @@ def cmd_uninstall(args: argparse.Namespace) -> None:
         print(f"  - {line}")
     if not args.apply and plans:
         print("(dry run: pass --apply to write it; edited files are backed up first)")
-    sys.exit(0)
+    sys.exit(1 if errors else 0)
 
 
 def register(sub: argparse._SubParsersAction) -> None:
