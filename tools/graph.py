@@ -57,7 +57,7 @@ def _load_orch_gate():
 orch_gate = _load_orch_gate()
 
 # Single source of the release version (SemVer; see CHANGELOG.md).
-__version__ = "0.21.0"
+__version__ = "0.22.0"
 
 # This repo is the user-independent engine; notes live in a separate data
 # folder (see resolve_data_dir). ENGINE never changes; DATA is resolved lazily
