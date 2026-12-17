@@ -541,10 +541,7 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
 
 # --- notes and graph ---------------------------------------------------------
 
-def _as_list(value) -> list:
-    if value is None:
-        return []
-    return value if isinstance(value, list) else [value]
+_as_list = orch_gate.as_list
 
 
 def normalize_token(text: str) -> str:
@@ -1664,134 +1661,22 @@ def task_files_section(body: str) -> str | None:
 
 # --- project detection --------------------------------------------------------
 
-def project_roots(paths: Paths) -> list[Path]:
-    """Folders whose immediate subfolders are projects. Precedence: the
-    per-computer override in <data>/.graph/machine.json (each computer using a
-    shared vault has its own paths), then vault.config.json in the data folder
-    (kept for backward compatibility -- older vaults set it there), then the
-    engine's own parent folder (the common "sibling projects" layout).
-
-    Roots that do not exist on this computer are skipped: an older vault may
-    carry another computer's absolute path in the shared config, and that must
-    not hide this computer's projects. A source whose roots are all missing
-    falls through to the next one."""
-    for source in (paths.data / ".graph" / "machine.json", paths.config_file):
-        raw = load_state_json(source)
-        if not raw:
-            continue
-        roots = raw.get("project_roots") if isinstance(raw, dict) else None
-        existing = [p for p in (_as_root(r) for r in _as_list(roots)) if p is not None]
-        if existing:
-            return existing
-    return [paths.engine.resolve().parent]
-
-
-def _as_root(value) -> Path | None:
-    """A configured project root as a resolved path, or None if it is not a
-    usable folder on this computer."""
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        path = Path(value).expanduser().resolve()
-    except (OSError, RuntimeError, ValueError):
-        return None
-    return path if path.is_dir() else None
+# The pure folder helpers live in orch_gate (one definition, shared with the hooks'
+# folder-scope gate). Their state-file reads use graph's warning loader.
+orch_gate.state_loader = lambda path, expect=dict: load_state_json(path, expect)
+project_roots = orch_gate.project_roots
+_as_root = orch_gate._as_root
+longest_prefix_match = orch_gate.longest_prefix_match
+_valid_project_name = orch_gate._valid_project_name
+parse_map_value = orch_gate.parse_map_value
+project_map = orch_gate.project_map
+worktree_main_repo = orch_gate.worktree_main_repo
 
 
 def has_project_notes(paths: Paths, name: str) -> bool:
     """True when the data folder holds notes under projects/<name>/."""
     notes_root = paths.data / "projects" / name
     return notes_root.is_dir() and any(notes_root.rglob("*.md"))
-
-
-def longest_prefix_match(cwd: str, folders, normcase, sep: str) -> str | None:
-    """The entry of `folders` that is `cwd` or an ancestor of it, longest one wins.
-    Pure on strings: `normcase`/`sep` come from the caller (os.path.normcase and
-    os.sep), so case-insensitive (ntpath) and case-sensitive (posixpath) matching
-    can both be tested on any OS."""
-    target = normcase(cwd).rstrip(sep) or sep
-    best, best_len = None, -1
-    for folder in folders:
-        norm = normcase(folder).rstrip(sep) or sep
-        if target == norm or target.startswith(norm.rstrip(sep) + sep):
-            if len(norm) > best_len:
-                best, best_len = folder, len(norm)
-    return best
-
-
-def _valid_project_name(value) -> bool:
-    return (isinstance(value, str) and bool(value.strip()) and value == value.strip()
-            and not any(c in value for c in "/\\") and value not in (".", ".."))
-
-
-def parse_map_value(value) -> tuple[str, list[str]] | None:
-    """(project, also) from a project_map value, or None if malformed. At most one
-    `also` is kept (the first valid one, never the project itself)."""
-    if isinstance(value, str):
-        return (value, []) if _valid_project_name(value) else None
-    if isinstance(value, dict) and _valid_project_name(value.get("project")):
-        also = [a for a in _as_list(value.get("also"))
-                if _valid_project_name(a) and a != value["project"]]
-        return value["project"], also[:1]
-    return None
-
-
-def project_map(paths: Paths) -> dict[str, tuple[str, list[str]]]:
-    """Mapped folders on this computer: {absolute folder: (project, also)}. Sources:
-    vault.config.json (keys relative to a project root) and <data>/.graph/machine.json
-    (relative or absolute keys); machine.json wins when both name the same folder.
-    Malformed entries are ignored."""
-    roots = project_roots(paths)
-    merged: dict[str, tuple[str, str, list[str]]] = {}  # normcase -> (folder, project, also)
-    for source in (paths.config_file, paths.data / ".graph" / "machine.json"):
-        raw = load_state_json(source).get("project_map")
-        if not isinstance(raw, dict):
-            continue
-        for key, value in raw.items():
-            parsed = parse_map_value(value)
-            if parsed is None or not isinstance(key, str) or not key.strip():
-                continue
-            if os.path.isabs(key):
-                candidates = [Path(key)]
-            else:
-                candidates = [root / key for root in roots]
-            for folder in candidates:
-                try:
-                    resolved = str(folder.resolve())
-                except (OSError, RuntimeError, ValueError):
-                    continue
-                merged[os.path.normcase(resolved)] = (resolved, *parsed)
-    return {folder: (project, also) for folder, project, also in merged.values()}
-
-
-def worktree_main_repo(cwd: Path) -> Path | None:
-    """The main repo folder when `cwd` is inside a linked git worktree: walk up to the
-    first `.git` that is a file and read its `gitdir:` line (<main>/.git/worktrees/<name>).
-    Reads files only, no git subprocess."""
-    for folder in (cwd, *cwd.parents):
-        dotgit = folder / ".git"
-        try:
-            if dotgit.is_dir():
-                return None
-            if not dotgit.is_file():
-                continue
-            lines = dotgit.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            return None
-        match = re.match(r"\s*gitdir:\s*(.+?)\s*$", lines[0] if lines else "")
-        if not match:
-            return None
-        gitdir = Path(match.group(1))
-        if not gitdir.is_absolute():
-            gitdir = folder / gitdir
-        try:
-            gitdir = gitdir.resolve()
-        except (OSError, RuntimeError, ValueError):
-            return None
-        if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
-            return gitdir.parent.parent.parent
-        return None
-    return None
 
 
 def resolve_project(cwd: Path, paths: Paths, _worktree: bool = True

@@ -7,6 +7,7 @@ Commands are written as `python tools/graph.py <command>` from the engine folder
 ## Contents
 - Layout: [Structure](#structure)
 - Install and connect: [Setup](#setup) (`init`, `setup`, `onboard`, `doctor`, `doctor --live`), [Switching to memory](#switching-to-memory) (`init --profile memory`), [Machine name](#machine-name) (`machine`)
+- Orchestration scope: [Which folders get the orchestration layer](#which-folders-get-the-orchestration-layer) (`in_scope`, `machine --project-root`, `machine --map`)
 - Projects: [Project discovery](#project-discovery) (`projects`), [Project recognition](#project-recognition) (`machine --project-root`, `--project`, `--no-project`), [Project map](#project-map-folder-to-project) (`machine --map`, `--unmap`)
 - Notes: [Status note rotation](#status-note-rotation) (`rotate`)
 - Tasks: [Tasks](#tasks) (`tasks --status`, `lint`), [Task verification](#task-verification) (`verify`)
@@ -165,6 +166,43 @@ Orchestration is active in a session when the data dir's profile is `full` (the 
 - `queue-runner` and `codex-worker` are explicit calls: they read neither `VAULT_ORCH` nor the install profile (their code never consults `orch_gate.py`), so they run the same with the layer off; what follows the switch is only the rule given to interactive sessions and the hooks and notes listed above.
 - The switch value is trimmed and read in any case (` OFF `, `False` and `0` all switch off); the install profile in `vault.config.json` is read the same way (`" MEMORY "` is memory).
 - The orchestration paragraph no longer lives in `AGENTS.md` (template revision 17); `update` offers the new text to existing vaults, and `update --all` installs the new SessionStart hook (`doctor` warns until it is installed).
+
+## Which folders get the orchestration layer
+The orchestration rule and the orchestration hooks are installed once per user (`~/.claude/settings.json`, `~/.codex/hooks.json`), so they could run in every folder. They do not: a session gets them only when it **started in a folder the engine recognises**, so a session in an unrelated folder is not told to delegate and is not guarded by rules from a vault it does not use. The check is one function, `in_scope` in `tools/orch_gate.py`, and every hook asks it (`active()` now means: profile `full` AND `VAULT_ORCH` not `off` AND folder recognised).
+
+Recognised: a project root and everything under it (the default root is the folder that holds the engine), a folder mapped with `machine --map`, the data folder, the engine folder, and git worktrees of any of these (a worktree is resolved to its main repo; `.claude/worktrees/<name>` and a linked worktree outside the repo both count). Anything else is not. A folder that cannot be resolved, a data folder that cannot be found (neither `VAULT_DATA` nor `VAULT_HOME` is set, so your project roots and map are unknown), a corrupt `machine.json` or `vault.config.json`, or any error in the check, counts as recognised, so a bug never silences a session that should have the layer.
+
+The folder is decided once, from where the session **started**; going to another folder later (`cd`) does not change it. Claude hooks read `CLAUDE_PROJECT_DIR` (the folder the session started in), else the `cwd` in their input; the Codex hooks read the `cwd` in their input (the session's folder); the statusline reads `workspace.project_dir`. A missing value counts as recognised.
+
+| What | Recognised folder | Unrecognised folder | Unrecognised folder, after `setup --user-level` |
+| --- | --- | --- | --- |
+| Claude: vault instruction (`AGENTS.md` through the routing line) | arrives (project routing) | does not arrive | arrives (`~/.claude/CLAUDE.md`) |
+| Claude: orchestration rule (SessionStart hook) | arrives, followed by one sentence telling the session to read `<data>/AGENTS.md` first if it is not in context | does not arrive | does not arrive |
+| Claude: `agent-guard`, `budget-guard`, `read-guard`, `context-warn`, `delegation-warn`, `subagent-log`, `permission-request` | work | silent, like `VAULT_ORCH=off` (no output, no block, no `usage.log` event) | silent |
+| Claude: `git-guard` | force push and `--no-verify` blocked; sub-agents may not push, merge or delete branches | force push and `--no-verify` still blocked; the sub-agent ban is off | same as unrecognised |
+| Claude: status line | all sections | all sections except `vault ✓/✗` | same as unrecognised |
+| Claude: `reinforce-check` | unchanged (speaks only if the session ran `context`) | unchanged | unchanged |
+| Codex: vault instruction (`developer_instructions`) | arrives | arrives (it is written for every folder, see below) | arrives (`~/.codex/AGENTS.md`) |
+| Codex: orchestration rule, `agent-guard`, `context-warn`, `delegation-warn`, `subagent-log` | work | silent (`subagent-log` still prints `{}`) | silent |
+| Codex: `git-guard` | unchanged, every folder | unchanged | unchanged |
+
+`setup --user-level` does not move orchestration anywhere; it only carries the vault instruction to every folder.
+
+To bring a folder in, with existing commands (no new switch, variable or marker file exists):
+- `python "$VAULT_ENGINE/tools/graph.py" machine --project-root <folder>`: a folder whose subfolders are projects (the folder itself and everything under it become recognised).
+- `python "$VAULT_ENGINE/tools/graph.py" machine --map FOLDER=PROJECT`: one folder (and its subfolders) that belongs to a project.
+- `doctor` run from an unrecognised folder prints one `INFO` with these commands, and one `INFO` when a project root is your home folder or a drive root (then every folder is recognised and nothing is silenced). Neither changes the exit code.
+
+Known limits:
+- Files installed per user stay in every folder: the worker agent files and the `codex-worker` skill show up in lists, and `models --apply` settings, merged permissions, the Codex `config.toml` keys and `rules/default.rules` apply. Because `budget-guard` and `agent-guard` are silent outside, workers started there have no budget or type limit.
+- The Codex vault instruction arrives in every folder until it follows the same scope (a separate task); outside, a Codex session has memory but no orchestration.
+- `stats` delegation and budget counts only cover recognised folders (silent hooks write no events).
+- `context` and `query` do not look at the folder scope: run from an unrecognised folder they still load the orchestration notes (shell commands do not receive `CLAUDE_PROJECT_DIR`).
+- A wrongly resolved path is silent. The one sign is a status line without the `vault` section; run `doctor` from that folder.
+- If the engine or a project root is your home folder, every folder is recognised; `doctor` says so.
+- Resume: Claude recomputes the folder from where you resume, so a session started inside and resumed from an unrecognised folder loses the hooks while its history keeps the rule (the same kind of limit as `VAULT_ORCH`). Codex keeps the session's original folder on resume, so the scope does not change there.
+- `/cd` inside a Claude session could not be measured in a headless run. Claude's documentation says it applies the new folder's settings and hooks immediately; whether `CLAUDE_PROJECT_DIR` changes with it is unknown, so after `/cd` the scope may follow either folder.
+- Measured with Claude Code 2.1.347 and codex-cli 0.177.3 in an isolated home; interactive sessions, PowerShell and cmd launches, Codex subagent events and other models were not measured.
 
 ## Switching to memory
 The reverse switch, full to memory, changes the rules but removes nothing. Run `init <data> --profile memory --yes` on the existing data repo, or set `"profile": "memory"` in `vault.config.json`. `init` rewrites only that key, prints `profile: full -> memory`, commits `vault.config.json` in the data repo (when git has an identity and the repo has commits; otherwise it prints the command to commit it yourself) and leaves every other file alone, including `AGENTS.md`: to get the memory template, replace it with `update --apply-agents` (the diff is shown first). From then on the commands above behave as memory: `update` skips the agents, models, Codex hooks and user-config steps, and `models --apply`, `codex-hooks --install` and `user-config --install` refuse.

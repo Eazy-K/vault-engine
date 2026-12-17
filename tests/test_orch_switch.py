@@ -81,6 +81,7 @@ class HookCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.data = self.tmp / "data"
         (self.data / ".graph").mkdir(parents=True)
+        _isolation.recognise_folders(self.data, self.tmp)  # temp cwd counts as a project folder
         self.cfg = self.tmp / "cfg"
         self.cfg.mkdir()
         self.transcript = self.tmp / "proj" / "sess" / "subagents" / "agent-a1.jsonl"
@@ -208,7 +209,8 @@ class TestOrchestrationContextHook(HookCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         hso = json.loads(proc.stdout)["hookSpecificOutput"]
         self.assertEqual(hso["hookEventName"], "SessionStart")
-        self.assertEqual(hso["additionalContext"], gate.ORCHESTRATION_PARAGRAPH)
+        self.assertEqual(hso["additionalContext"], gate.ORCHESTRATION_PARAGRAPH
+                         + f" If `{self.data / 'AGENTS.md'}` is not in your context, read it first.")
         self.assertTrue(hso["additionalContext"].startswith("**Orchestration:**"))
 
     def test_emits_nothing_when_off_or_memory(self):

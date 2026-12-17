@@ -1394,6 +1394,39 @@ def _shadowed_defaults(data: Path) -> list[str]:
     return lines
 
 
+def _folder_scope_infos(paths) -> list[str]:
+    """INFO lines about the folder-scope gate (orch_gate.in_scope), never WARN or FAIL:
+    one when doctor runs from a folder the engine does not recognise, one when a project
+    root is the home folder or a drive root (then every folder counts as recognised)."""
+    out: list[str] = []
+    try:
+        here = Path.cwd()
+        if not g.orch_gate.in_scope(here, paths.data, g.ENGINE):
+            root_cmd = _graph_cmd(f'machine --project-root "{here}"')
+            map_cmd = _graph_cmd(f'machine --map "{here}=PROJECT"')
+            out.append(
+                f"this folder ({here}) is not a recognised project folder: orchestration hooks, "
+                "the orchestration rule and the statusline vault section stay quiet in sessions "
+                f"started here; bring it in with {root_cmd} (a folder of projects) or "
+                f"{map_cmd} (one folder, one project)")
+    except Exception:
+        pass
+    try:
+        home = g.orch_gate.normalize_folder(Path.home())
+        for root in g.project_roots(paths):
+            resolved = g.orch_gate.normalize_folder(root)
+            if resolved == home or resolved.parent == resolved:
+                kind = "the home folder" if resolved == home else "a drive root"
+                out.append(
+                    f"project root {root} is {kind}, so every folder counts as a recognised "
+                    "project folder and the folder-scope gate never silences anything; "
+                    f"narrow it with {_graph_cmd('machine --project-root <folder of projects>')}")
+                break
+    except Exception:
+        pass
+    return out
+
+
 def cmd_doctor(args: argparse.Namespace) -> None:
     if getattr(args, "live", False):
         # Only the live pipeline checks (probe task + SubagentStop record), nothing else.
@@ -1671,6 +1704,8 @@ def cmd_doctor(args: argparse.Namespace) -> None:
                 check("WARN", f"routing missing for {root}: run "
                               f"{setup_cmd} (writes {claude_md} if it doesn't "
                               "exist yet, or add the routing line to it by hand)")
+        for line in _folder_scope_infos(paths):
+            check("INFO", line)
 
     if g.autostart_enabled():
         found = "found" if _which("ollama") else "not found on PATH, so it cannot be started"

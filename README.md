@@ -79,4 +79,4 @@ Never update the engine by hand with `git pull`. Details: [Versions and updates]
 - [Changelog](CHANGELOG.md).
 - License: MIT, see LICENSE.
 
-Codex orchestrator parity (`tools/codex-hooks/`, `tools/codex-agents/`, `tools/codex_hooks.py` and the parity list) is frozen since 2026-11-08: kept and installable, no further maintenance. Codex runs as a worker under the Claude orchestrator (ADR 0014 in the user's vault).
+Codex orchestrator parity (`tools/codex-hooks/`, `tools/codex-agents/`, `tools/codex_hooks.py` and the parity list) is kept and installable and follows the same gate as the Claude hooks (`tools/orch_gate.py`: install profile, `VAULT_ORCH` and the folder scope in `docs/commands.md`, "Which folders get the orchestration layer"); no new Codex-only features since 2026-11-08. Codex runs as a worker under the Claude orchestrator (ADR 0014 in the user's vault).
