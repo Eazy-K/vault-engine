@@ -464,6 +464,12 @@ def _run(args) -> dict | None:
 
 
 def cmd_codex_worker(args) -> None:
+    if not args.dry_run:
+        try:
+            data = g.resolve_data_dir()
+        except SystemExit:
+            data = None  # no data dir resolves: nothing to read, full as before
+        g.refuse_on_memory_profile(data, "codex-worker", getattr(args, "force", False))
     try:
         report = _run(args)
     except WorkerError as exc:
@@ -718,6 +724,8 @@ def register(sub) -> None:
     p.add_argument("--allow-main", action="store_true", help="allow a worktree on main/master")
     p.add_argument("--dry-run", action="store_true", help="print the command and prompt, run nothing")
     p.add_argument("--json", action="store_true", help="machine-readable report")
+    p.add_argument("--force", action="store_true",
+                   help="let a real run go ahead even when the vault is on the memory profile")
     p.add_argument("--codex", default=os.environ.get("VAULT_CODEX_BIN", "codex"),
                    help="codex executable (a .py file runs with the current Python; env VAULT_CODEX_BIN)")
     p.set_defaults(func=cmd_codex_worker)

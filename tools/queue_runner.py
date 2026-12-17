@@ -480,6 +480,8 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
                    help=f"seconds for the claude run (default {DEFAULT_TIMEOUT})")
     p.add_argument("--claude", default=os.environ.get("VAULT_CLAUDE_BIN"),
                    help="claude executable (default: found on PATH; env VAULT_CLAUDE_BIN)")
+    p.add_argument("--force", action="store_true",
+                   help="let a real run go ahead even when the vault is on the memory profile")
 
 
 def cmd_queue_runner(args) -> None:
@@ -487,6 +489,12 @@ def cmd_queue_runner(args) -> None:
         if args.print_schedule:
             print(schedule_text(g.default_paths(), args.time))
             return
+        if not args.dry_run:
+            try:
+                data = g.resolve_data_dir()
+            except SystemExit:
+                data = None  # no data dir resolves: nothing to read, full as before
+            g.refuse_on_memory_profile(data, "queue-runner", getattr(args, "force", False))
         execute(args)
     except QueueError as exc:
         print(f"queue-runner: {exc}", file=sys.stderr)
