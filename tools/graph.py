@@ -1396,7 +1396,7 @@ def refresh_embeddings(graph: Graph, query: str | None = None) -> tuple[dict, li
                     qvec = _embed([query])[0]
                 per_text.extend(_embed_isolated(batch, known_bad=not with_query))
             finalize()
-            if len(batches) > 1 and (n % 10 == 0 or n == len(batches)):
+            if len(batches) > 4 and (n % 10 == 0 or n == len(batches)):  # a cold cache only
                 print(f"embedding: {min(n * EMBED_BATCH, len(texts))}/{len(texts)} chunks",
                       file=sys.stderr)
         if not batches and query:

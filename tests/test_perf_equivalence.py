@@ -61,7 +61,7 @@ class TestScoreEquivalence(unittest.TestCase):
 
 class TestBatching(_Vault):
     def test_requests_are_ceil_n_over_batch(self):
-        n = 150
+        n = 300
         for i in range(n):
             self.note(f"n{i:03d}", f"- chunk {i}")
         fake = FakeOllama()
@@ -71,6 +71,11 @@ class TestBatching(_Vault):
         self.assertTrue(all(len(r) <= graph.EMBED_BATCH for r in fake.requests))
         self.assertEqual(len(cache["notes"]), n)
         self.assertIn(f"{total}/{total} chunks", err)
+
+    def test_small_refresh_prints_nothing(self):
+        for i in range(100):
+            self.note(f"n{i:03d}", f"- chunk {i}")
+        self.assertEqual(self.refresh(FakeOllama())[2], "")
 
     def test_query_rides_in_the_last_batch(self):
         for i in range(100):
