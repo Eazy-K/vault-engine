@@ -1660,8 +1660,10 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         # the memory profile installs one Codex hook entry: the vault pointer
         codex_hooks = sys.modules.get("codex_hooks")
         if codex_hooks is not None and codex_hooks.codex_home().is_dir():
-            check(*codex_hooks.hooks_status(hook_list=codex_hooks.MEMORY_HOOK_LIST))
-            check(*codex_hooks.trust_status(hook_list=codex_hooks.MEMORY_HOOK_LIST))
+            hooks_result = codex_hooks.hooks_status(hook_list=codex_hooks.MEMORY_HOOK_LIST)
+            check(*hooks_result)
+            if hooks_result[0] == "OK":  # nothing to trust until the entry is installed
+                check(*codex_hooks.trust_status(hook_list=codex_hooks.MEMORY_HOOK_LIST))
         user_config = sys.modules.get("user_config")
         if user_config is not None and data is not None:
             try:
