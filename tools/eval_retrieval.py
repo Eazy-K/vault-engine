@@ -74,6 +74,15 @@ def evaluate(graph: "g.Graph", rows: list[dict], semantic: bool, ks: list[int],
              split: str = "all") -> dict:
     """Metrics per split for one mode. {"available": False, "reason": ...} when the
     semantic path fell back to keyword matching (Ollama missing)."""
+    g.EMBED_MEMO = {} if semantic else None  # parse embeddings.json once per run
+    try:
+        return _evaluate(graph, rows, semantic, ks, split)
+    finally:
+        g.EMBED_MEMO = None
+
+
+def _evaluate(graph: "g.Graph", rows: list[dict], semantic: bool, ks: list[int],
+              split: str) -> dict:
     core = {nid for nid, note in graph.notes.items() if note.core}
     per_split: dict[str, list[dict]] = {"dev": [], "holdout": []}
     skipped = 0
