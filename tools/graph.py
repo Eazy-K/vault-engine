@@ -17,6 +17,7 @@ import hashlib
 import importlib
 import json
 import math
+import operator
 import os
 import re
 import secrets
@@ -996,15 +997,29 @@ def _matches(q: str, t: str) -> bool:
     return q == t or stem_token(q) == stem_token(t)
 
 
+def _stems_of(note: Note, name: str) -> frozenset:
+    """Stems of one token set of `note`, computed once. Rebuilt if the set is replaced
+    or its size changes."""
+    toks = getattr(note, name)
+    per_note = note.__dict__.setdefault("_stem_cache", {})
+    hit = per_note.get(name)
+    if hit is None or hit[0] is not toks or hit[1] != len(toks):
+        hit = (toks, len(toks), frozenset(stem_token(t) for t in toks))
+        per_note[name] = hit
+    return hit[2]
+
+
 def score(note: Note, query_tokens: list[str], body_weight: float = 1.0) -> float:
-    fields = [(KEYWORD_WEIGHT, note.keywords), (2.0, note.id_tokens)]
+    # _matches(q, t) is q == t or stem(q) == stem(t); stem(q) == stem(t) for t == q
+    # already, so "q in tokens or stem(q) in stems" is the same test.
+    fields = [(KEYWORD_WEIGHT, note.keywords, _stems_of(note, "keywords")),
+              (2.0, note.id_tokens, _stems_of(note, "id_tokens"))]
     if body_weight:
-        fields.append((body_weight, note.body_tokens))
+        fields.append((body_weight, note.body_tokens, _stems_of(note, "body_tokens")))
     total = 0.0
     for q in query_tokens:
-        total += max(
-            (w for w, toks in fields if any(_matches(q, t) for t in toks)), default=0.0
-        )
+        sq = stem_token(q)
+        total += max((w for w, toks, stems in fields if q in toks or sq in stems), default=0.0)
     return total
 
 
@@ -1265,16 +1280,59 @@ def quarantine_embeddings(embed_cache: Path, problem: str) -> Path | None:
     return target
 
 
+EMBED_BATCH = 64  # chunks per /api/embed request: a cold cache is thousands of chunks
+# When a dict, refresh_embeddings keeps the parsed cache in it between calls (eval sets
+# this so a 140 MB embeddings.json is read once per run). None: parse on every call.
+EMBED_MEMO: dict | None = None
+
+
+def _read_embeddings(path: Path) -> tuple[dict, str | None]:
+    """(parsed cache, None) or ({}, why it is unusable): one read and one parse, with the
+    same verdicts as state_json_problem(path) followed by load_state_json(path)."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}, None
+    except (OSError, UnicodeDecodeError) as exc:
+        return {}, f"cannot be read ({exc.__class__.__name__})"
+    if CONFLICT_MARKER_RE.search(text):
+        return {}, "contains git conflict markers"
+    if not text.strip():
+        return {}, None
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        return {}, f"is not valid JSON ({exc})"
+    if not isinstance(data, dict):
+        return {}, "is not a JSON dict"
+    return data, None
+
+
+def _stat_key(path: Path):
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
 def refresh_embeddings(graph: Graph, query: str | None = None) -> tuple[dict, list | None]:
-    """Embed changed notes (and the query) in one call. Returns (cache, query vector)."""
+    """Embed changed notes (and the query), EMBED_BATCH chunks per request. Returns
+    (cache, query vector)."""
     embed_cache = graph.paths.embed_cache
     cache = {"model": EMBED_MODEL, "notes": {}}
-    problem = state_json_problem(embed_cache)
-    loaded = {}
-    if not problem:
-        loaded = load_state_json(embed_cache)
-        if loaded.get("model") == EMBED_MODEL and not isinstance(loaded.get("notes"), dict):
-            problem = "has no usable \"notes\" table"
+    memo = EMBED_MEMO
+    key = _stat_key(embed_cache)
+    if memo is not None and key is not None and memo.get("path") == str(embed_cache) \
+            and memo.get("key") == key:
+        loaded, problem = memo["cache"], None
+    else:
+        loaded, problem = _read_embeddings(embed_cache)
+    if memo is not None:
+        memo.clear()  # set again only once the file on disk matches the dict
+    if not problem and loaded.get("model") == EMBED_MODEL \
+            and not isinstance(loaded.get("notes"), dict):
+        problem = "has no usable \"notes\" table"
     if problem:
         quarantine_embeddings(embed_cache, problem)
     elif loaded.get("model") == EMBED_MODEL:
@@ -1288,40 +1346,77 @@ def refresh_embeddings(graph: Graph, query: str | None = None) -> tuple[dict, li
             stale.append((nid, digest, parts))
             texts.extend(p for p in parts if p.strip())  # a blank chunk is never sent
     removed = [nid for nid in notes if nid not in graph.notes]
-    per_text, qvec = None, None  # per_text[i]: ([vectors], lost) for texts[i]
-    if texts or query:
-        try:
-            vectors = _embed(texts + ([query] if query else []))
-            per_text = [([v], False) for v in vectors[:len(texts)]]
-            qvec = vectors[len(texts)] if query else None
-        except urllib.error.HTTPError as exc:
-            if exc.code != 400:
-                raise
-            # One bad input fails the whole request: embed the query alone (the semantic
-            # path must survive), then bisect the chunks to isolate what Ollama refuses.
-            qvec = _embed([query])[0] if query else None
-            # The combined request (texts + query) was refused; texts alone may be fine.
-            per_text = _embed_isolated(texts) if query else _embed_isolated(texts, known_bad=True)
-    pos = 0
-    for nid, digest, parts in stale:
-        entry_vectors, skipped = [], []
-        for i, part in enumerate(parts):
-            if not part.strip():
-                continue
-            found, lost = per_text[pos]
-            pos += 1
-            entry_vectors.extend(found)
-            if lost:
-                skipped.append(i)
-                _note_skipped(graph, nid, i)
-        notes[nid] = {"hash": digest, "vectors": entry_vectors}
-        if skipped:
-            notes[nid]["skipped"] = skipped
+    per_text: list = []  # per_text[i]: ([vectors], lost) for texts[i]
+    qvec = None
+    state = {"si": 0, "pos": 0}
+
+    def finalize() -> None:
+        """Store every stale note whose chunks are all embedded by now."""
+        while state["si"] < len(stale):
+            nid, digest, parts = stale[state["si"]]
+            need = sum(1 for p in parts if p.strip())
+            if state["pos"] + need > len(per_text):
+                return
+            entry_vectors, skipped = [], []
+            for i, part in enumerate(parts):
+                if not part.strip():
+                    continue
+                found, lost = per_text[state["pos"]]
+                state["pos"] += 1
+                entry_vectors.extend(found)
+                if lost:
+                    skipped.append(i)
+                    _note_skipped(graph, nid, i)
+            notes[nid] = {"hash": digest, "vectors": entry_vectors}
+            if skipped:
+                notes[nid]["skipped"] = skipped
+            state["si"] += 1
+
+    def save() -> None:
+        embed_cache.parent.mkdir(exist_ok=True)
+        atomic_write_text(embed_cache, json.dumps(cache))
+
+    try:
+        batches = [texts[i:i + EMBED_BATCH] for i in range(0, len(texts), EMBED_BATCH)]
+        for n, batch in enumerate(batches, 1):
+            with_query = bool(query) and n == len(batches)
+            try:
+                vectors = _embed(batch + ([query] if with_query else []))
+                per_text.extend(([v], False) for v in vectors[:len(batch)])
+                if with_query:
+                    qvec = vectors[len(batch)]
+            except urllib.error.HTTPError as exc:
+                if exc.code != 400:
+                    raise
+                # One bad input fails the whole request: embed the query alone (the
+                # semantic path must survive), then bisect the batch to isolate what
+                # Ollama refuses. With the query in the refused request the chunks
+                # alone may be fine.
+                if with_query:
+                    qvec = _embed([query])[0]
+                per_text.extend(_embed_isolated(batch, known_bad=not with_query))
+            finalize()
+            if len(batches) > 4 and (n % 10 == 0 or n == len(batches)):  # a cold cache only
+                print(f"embedding: {min(n * EMBED_BATCH, len(texts))}/{len(texts)} chunks",
+                      file=sys.stderr)
+        if not batches and query:
+            qvec = _embed([query])[0]
+    except BaseException:
+        # Interrupted or failed part-way: keep the notes already embedded.
+        finalize()
+        if state["si"]:
+            try:
+                save()
+            except OSError:
+                pass
+        raise
+    finalize()
     for nid in removed:
         del notes[nid]
     if stale or removed:
-        embed_cache.parent.mkdir(exist_ok=True)
-        atomic_write_text(embed_cache, json.dumps(cache))
+        save()
+    if memo is not None:
+        memo.update(path=str(embed_cache), key=_stat_key(embed_cache), cache=cache)
     return cache, qvec
 
 
@@ -1359,7 +1454,7 @@ def semantic_scores(graph: Graph, text: str) -> dict[str, float] | None:
         return None
     # A note whose chunks were all refused has no vector: it scores lowest here and
     # stays findable by keyword.
-    cosines = {nid: max((sum(a * b for a, b in zip(qvec, v))
+    cosines = {nid: max((sum(map(operator.mul, qvec, v))
                          for v in cache["notes"][nid]["vectors"]), default=-1.0)
                for nid in graph.notes}
     best = max(cosines.values(), default=0.0)
