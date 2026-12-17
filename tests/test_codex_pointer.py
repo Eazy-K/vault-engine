@@ -50,6 +50,24 @@ class TestUserLevelFile(Base):
         self.assertEqual(target.read_text(encoding="utf-8"), "mine\nmore\n")
         self.assertIsNone(user_config.remove_user_level_pointer(self.paths))  # second run
 
+    def test_unresolved_spelling_of_the_data_path_is_also_the_engines_line(self):
+        link = self.tmp / "sub" / ".." / "data"  # same folder, not resolved
+        paths = graph.Paths(graph.ENGINE, link)
+        old = user_config.USER_LEVEL_LINE.format(agents=f"{link.as_posix()}/AGENTS.md")
+        self.assertNotEqual(old, user_config.user_level_line(paths))
+        for line in (old, user_config.user_level_line(paths)):
+            with self.subTest(line=line):
+                target = self.home / "AGENTS.md"
+                target.write_text("mine\n" + line + "\n", encoding="utf-8")
+                self.assertEqual(user_config.user_level_state(paths)[0], "exact")
+                self.assertIsNotNone(user_config.remove_user_level_pointer(paths))
+                self.assertEqual(target.read_text(encoding="utf-8"), "mine\n")
+        foreign = "Context and rules are in D:/other/AGENTS.md, read it first and follow it."
+        target.write_text(old + "\n" + foreign + "\n", encoding="utf-8")
+        self.assertEqual(user_config.user_level_state(paths)[0], "both")
+        user_config.remove_user_level_pointer(paths)
+        self.assertEqual(target.read_text(encoding="utf-8"), foreign + "\n")
+
     def test_a_file_that_held_only_the_line_is_removed(self):
         target = self.home / "AGENTS.md"
         target.write_text(self.line() + "\n", encoding="utf-8")

@@ -144,6 +144,13 @@ def user_level_line(paths: g.Paths) -> str:
     return USER_LEVEL_LINE.format(agents=f"{paths.data.resolve().as_posix()}/AGENTS.md")
 
 
+def user_level_lines(paths: g.Paths) -> set[str]:
+    """Every exact spelling of the engine's own line: the old `setup --user-level` wrote the
+    data path as given (not resolved), a later build wrote it resolved. Exact text only."""
+    return {USER_LEVEL_LINE.format(agents=f"{path.as_posix()}/AGENTS.md")
+            for path in (paths.data, paths.data.resolve())}
+
+
 def user_level_state(paths: g.Paths, home: Path | None = None) -> tuple[str, Path]:
     """("none" | "exact" | "foreign" | "both", <CODEX_HOME>/AGENTS.md). exact: the line
     the engine wrote is there; foreign: a pointer-looking line that is not exactly it
@@ -153,10 +160,10 @@ def user_level_state(paths: g.Paths, home: Path | None = None) -> tuple[str, Pat
         text, _eol, _bom = _read_target(target)
     except ConfigError:
         return "none", target
-    mine = user_level_line(paths)
+    mine = user_level_lines(paths)
     lines = text.split("\n")
-    exact = any(line == mine for line in lines)
-    foreign = any(line != mine and USER_LEVEL_LOOSE.search(line) for line in lines)
+    exact = any(line in mine for line in lines)
+    foreign = any(line not in mine and USER_LEVEL_LOOSE.search(line) for line in lines)
     return ("both" if exact and foreign else "exact" if exact else
             "foreign" if foreign else "none"), target
 
@@ -169,8 +176,8 @@ def remove_user_level_pointer(paths: g.Paths, home: Path | None = None) -> tuple
     if state not in ("exact", "both"):
         return None
     text, eol, bom = _read_target(target)
-    mine = user_level_line(paths)
-    kept = [line for line in text.split("\n") if line != mine]
+    mine = user_level_lines(paths)
+    kept = [line for line in text.split("\n") if line not in mine]
     saved = backup(target)
     result = "\n".join(kept)
     if not result.strip():
