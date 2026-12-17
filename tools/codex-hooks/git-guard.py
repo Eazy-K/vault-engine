@@ -62,7 +62,7 @@ def ban_applies(payload: dict) -> bool:
     """The ban is an orchestration rule: it follows the folder scope. Any problem keeps it."""
     try:
         gate = _load(Path(__file__).resolve().parent.parent / "orch_gate.py", "orch_gate")
-        return bool(gate.in_scope(gate.codex_start(payload)))
+        return bool(gate.in_scope(gate.codex_start(payload), gate.data_dir()))
     except Exception:
         return True
 

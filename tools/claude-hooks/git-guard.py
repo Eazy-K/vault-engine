@@ -246,7 +246,7 @@ def _subagent_ban_applies(payload: dict) -> bool:
         spec = importlib.util.spec_from_file_location("orch_gate", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        return bool(module.in_scope(module.claude_start(payload)))
+        return bool(module.in_scope(module.claude_start(payload), module.data_dir()))
     except Exception:
         return True
 

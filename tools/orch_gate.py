@@ -66,6 +66,12 @@ def data_dir_from_env() -> str | None:
     return os.path.expanduser(raw) if raw else None
 
 
+def data_dir() -> str | None:
+    """Data folder as the hooks see it: the process environment, else the value saved for
+    the Windows user. None when neither exists."""
+    return data_dir_from_env() or saved_data_dir()
+
+
 def saved_data_dir() -> str | None:
     """VAULT_DATA (or VAULT_HOME) as saved for the Windows user (what `setx` wrote), or
     None; always None off Windows. Read-only; the same lookup as graph.saved_data_dir for
