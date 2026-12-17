@@ -265,7 +265,7 @@ class Files(Base):
         (self.codex / "rules").mkdir()
         rules = self.codex / "rules" / "default.rules"
         rules.write_text(f'prefix_rule(pattern=["a"])\n\n{uc.BEGIN}\nx\n{uc.END}\n', encoding="utf-8", newline="\n")
-        out = self.run_cmd(apply=True)
+        out = self.run_cmd(apply=True, expect_code=1 if uc.tomllib is None else 0)
         toml = (self.codex / "config.toml").read_text(encoding="utf-8")
         self.assertEqual(rules.read_text(encoding="utf-8"), 'prefix_rule(pattern=["a"])\n')
         if uc.tomllib is None:  # Python 3.10: config.toml is declined, not edited
