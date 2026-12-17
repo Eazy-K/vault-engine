@@ -624,8 +624,9 @@ This backs up any existing `settings.json` first (`.bak-YYYYMMDD`) and merges in
 - a `PreToolUse` hook (`git-guard.py`, matcher `Bash`; Codex: shell tools) that denies
   `git push` with a force flag anywhere in the command (`-f`, `--force`,
   `--force-with-lease`, `+refspec`) and `git commit`/`git push` with `--no-verify` or
-  `commit -n`, also inside `&&`, `;`, `|` chains. For subagent calls (hook input has
-  `agent_type`) it also denies `git push`, `git merge`, `gh pr merge`, branch deletion
+  `commit -n`, also inside `&&`, `;`, `|` chains. For subagent calls (Claude: hook input has
+  `agent_type`; Codex: a non-empty `agent_id` or `agent_type`, else the rollout's first record
+  marks a spawned sub-agent) it also denies `git push`, `git merge`, `gh pr merge`, branch deletion
   and `git worktree remove`. Fails open; `VAULT_GIT_GUARD=off`
   disables it. Merging is the user's job: keep `gh pr merge` in the Claude
   `permissions.deny` list (`git merge` in `ask`) and `forbidden` / `prompt` in the Codex
