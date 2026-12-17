@@ -336,7 +336,7 @@ MAX_SENTENCE_WORDS = 30  # `lint` warns above this (one warning per note; task n
 TASK_STATUSES = ("open", "ready", "in-progress", "review", "blocked", "done")
 EXTENSIONS = ("onboarding", "discovery", "feedback", "move", "rotate", "eval_retrieval", "schema", "update",
               "claude_dirs", "claude_hooks", "codex_hooks", "models", "user_config", "verify_task",
-              "codex_worker", "queue_runner")  # optional modules in tools/
+              "codex_worker", "queue_runner", "uninstall")  # optional modules in tools/
 
 
 # --- state-file integrity -------------------------------------------------------

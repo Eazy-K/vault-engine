@@ -328,15 +328,30 @@ End with a short, plain-language summary covering:
 - How to add notes: the agent writes notes as it learns (for example under
   `<data folder>/projects/<project>/` once there is something to keep); the user can edit
   `<data folder>/profile/` by hand anytime.
-- How to undo, if they ever want to (give them these steps, don't run them now; do them
-  in this order, so no hook is left pointing at a deleted engine folder). The lists below
+- How to undo, if they ever want to (give them these steps, don't run them now). First
+  list what would go: `python "$VAULT_ENGINE/tools/graph.py" uninstall` (a dry run: it names every
+  piece it would remove and every piece it will not touch). Then, with the user's OK,
+  `python "$VAULT_ENGINE/tools/graph.py" uninstall --apply` removes everything the engine
+  installed, in the right order, backing up each edited file first (`*.bak-<date>`); run it
+  while the engine folder still exists. It removes only what is provably the engine's: hook
+  entries pointing at `claude-hooks/<name>.py` / `codex-hooks/<name>.py`, the `statusLine` if
+  it runs the engine's `statusline.py`, the marked blocks in Codex `config.toml`,
+  `rules/default.rules` and the workspace `AGENTS.md`/`CLAUDE.md`, and worker agent, skill and
+  Codex worker files that are byte-identical to a shipped version. With `--orchestration` it
+  removes only the orchestration layer (what `doctor` lists as leftovers under the memory
+  profile) and keeps the memory-layer pieces. A second run changes nothing. It never removes
+  an edited worker file, `model`/`effortLevel` from `models --apply`, keys merged from the
+  vault's `config/claude/settings.json`, `tool_output_token_limit`, the Codex `[hooks.state]`
+  trust entries, `*.bak` files, the routing lines of step 4, environment variables, the engine
+  and data folders or any hook or agent the user added; it lists them, and the numbered steps
+  below are how to remove them by hand (they also work without the command; do them in this
+  order, so no hook is left pointing at a deleted engine folder). The lists below
   are what `setup`, `claude-hooks --install`, `codex-hooks --install`, `user-config --install`
-  and `models --apply` install; there is no `--uninstall` flag for any of them. Under the
+  and `models --apply` install. Under the
   memory profile only the parts marked (memory) exist; the rest were never installed, or are
   leftovers of an earlier full install (`doctor` lists those).
-  To only switch a computer to the memory profile, do not use this list: use the numbered list in
-  "Switching to memory" in `docs/commands.md`. This undo may leave empty `agents/` and `skills/`
-  folders and an empty `config.toml`; they are harmless and can be deleted.
+  This undo may leave empty `agents/` and `skills/`
+  folders and an empty `config.toml` when done by hand; they are harmless and can be deleted.
   1. Remove the hook entries first. In `settings.json` of every Claude config dir
      (`~/.claude`, `$CLAUDE_CONFIG_DIR`; `claude-dirs` lists them), delete each hook whose
      `command` contains `claude-hooks/` followed by one of: `reinforce-check.py`
