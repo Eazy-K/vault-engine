@@ -2262,6 +2262,10 @@ def cmd_query(args, content: bool) -> None:
                 post.append(f"<!-- Claude Code/Codex hooks, model or worker settings are out of "
                       f"date on this computer: ask the user once, then run "
                       f"{update_all_command()} (works on every channel) -->")
+            if codex_hooks is not None:
+                unapproved = codex_hooks.pointer_hook_warning()
+                if unapproved:
+                    post.append(f"<!-- {unapproved} -->")
             user_config = sys.modules.get("user_config")
             if user_config is not None and not memory_only and user_config.has_drift(paths):
                 post.append(f"<!-- User-level Codex/Claude config differs from the vault templates: "

@@ -123,6 +123,188 @@ def warn_if_legacy_rules(paths: g.Paths, installed_names) -> None:
         path = legacy_rules_override(paths)
         if path is not None:
             print(f"WARN {legacy_rules_message(path)}")
+        custom = custom_pointer_override(paths)
+        if custom is not None:
+            print(f"WARN {custom_pointer_message(custom)}")
+
+
+# --- the old Codex vault pointer (moved to the SessionStart hook) -------------------------
+# The pointer ("read <data>/AGENTS.md first") used to live in two always-on places: the
+# engine block of config.toml's developer_instructions and a line `setup --user-level`
+# put into <CODEX_HOME>/AGENTS.md. Codex reads both in every folder, so both are gone
+# now; orchestration-context.py gives the pointer in recognised folders only.
+STATIC_POINTER = re.compile(r"^\s*Vault: read\s+.+/AGENTS\.md first and follow it\.\s*$")
+CUSTOM_POINTER = re.compile(r"\bread\s+\S*AGENTS\.md", re.IGNORECASE)
+USER_LEVEL_LINE = "Context and rules are in {agents}, read it first and follow it."
+USER_LEVEL_LOOSE = re.compile(r"(Context and rules are in|Vault: read)\b.*AGENTS\.md")
+
+
+def user_level_line(paths: g.Paths) -> str:
+    """The exact line `setup --user-level` used to append to <CODEX_HOME>/AGENTS.md."""
+    return USER_LEVEL_LINE.format(agents=f"{paths.data.resolve().as_posix()}/AGENTS.md")
+
+
+def user_level_lines(paths: g.Paths) -> set[str]:
+    """Every exact spelling of the engine's own line: the old `setup --user-level` wrote the
+    data path as given (not resolved), a later build wrote it resolved. Exact text only."""
+    return {USER_LEVEL_LINE.format(agents=f"{path.as_posix()}/AGENTS.md")
+            for path in (paths.data, paths.data.resolve())}
+
+
+def user_level_state(paths: g.Paths, home: Path | None = None) -> tuple[str, Path]:
+    """("none" | "exact" | "foreign" | "both", <CODEX_HOME>/AGENTS.md). exact: the line
+    the engine wrote is there; foreign: a pointer-looking line that is not exactly it
+    (another data folder, hand-edited). Unreadable counts as none."""
+    target = (home or codex_home()) / "AGENTS.md"
+    try:
+        text, _eol, _bom = _read_target(target)
+    except ConfigError:
+        return "none", target
+    mine = user_level_lines(paths)
+    lines = text.split("\n")
+    exact = any(line in mine for line in lines)
+    foreign = any(line not in mine and USER_LEVEL_LOOSE.search(line) for line in lines)
+    return ("both" if exact and foreign else "exact" if exact else
+            "foreign" if foreign else "none"), target
+
+
+def remove_user_level_pointer(paths: g.Paths, home: Path | None = None) -> tuple[Path, Path | None] | None:
+    """Delete the engine-written line from <CODEX_HOME>/AGENTS.md, only lines equal to it
+    byte for byte; every other line stays. A file left blank is removed. Backs the file
+    up first. Returns (file, backup) or None when there was nothing to remove."""
+    state, target = user_level_state(paths, home)
+    if state not in ("exact", "both"):
+        return None
+    text, eol, bom = _read_target(target)
+    mine = user_level_lines(paths)
+    kept = [line for line in text.split("\n") if line not in mine]
+    saved = backup(target)
+    result = "\n".join(kept)
+    if not result.strip():
+        target.unlink()
+    else:
+        target.write_bytes(_encode(result, eol, bom))
+    return target, saved
+
+
+def _marked_block(old: str) -> tuple[list[str], int, int] | None:
+    """(lines, begin index, end index) of the single engine block inside a value."""
+    lines = old.split("\n")
+    begins = [i for i, line in enumerate(lines) if line.strip() == BEGIN]
+    if len(begins) != 1:
+        return None
+    ends = [i for i in range(begins[0] + 1, len(lines)) if lines[i].strip() == END]
+    return (lines, begins[0], ends[0]) if ends else None
+
+
+def block_has_pointer(text: str) -> bool:
+    """True if the engine block in config.toml's developer_instructions still holds the
+    old static vault pointer line."""
+    if tomllib is None:
+        return False
+    try:
+        old = tomllib.loads(text).get(KEY)
+    except tomllib.TOMLDecodeError:
+        return False
+    found = _marked_block(old) if isinstance(old, str) else None
+    return bool(found) and any(STATIC_POINTER.match(l) for l in found[0][found[1] + 1:found[2]])
+
+
+def strip_block_pointer(text: str) -> str:
+    """config.toml text (\\n newlines) without the old vault pointer line inside the
+    engine-marked developer_instructions block; everything else is kept exactly.
+    Unchanged text when there is no such line; ConfigError if the edit cannot be done safely."""
+    if not block_has_pointer(text):
+        return text
+    before = tomllib.loads(text)
+    lines, begin, end = _marked_block(before[KEY])
+    inner = [l for l in lines[begin + 1:end] if not STATIC_POINTER.match(l)]
+    while inner and not inner[0].strip():
+        inner.pop(0)  # the blank line that separated the pointer from the next text
+    new_value = "\n".join(lines[:begin + 1] + inner + lines[end:])
+    kind, offset = _find_key(text)
+    if kind != "key":
+        return text
+    result = text[:offset] + _emit(new_value) + text[_value_end(text, offset):]
+    try:
+        after = tomllib.loads(result)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"refusing to write invalid TOML: {exc}") from exc
+    expected = dict(before)
+    expected[KEY] = new_value
+    if after != expected:
+        raise ConfigError("config.toml would change beyond developer_instructions; not written")
+    return result
+
+
+def plan_block_pointer_strip(home: Path) -> Item | None:
+    """Item that removes only the old pointer line from the engine block of config.toml
+    (what `update --all` does under the memory profile); None when it is not there."""
+    if tomllib is None:
+        return None
+    target = home / "config.toml"
+    try:
+        text, eol, bom = _read_target(target)
+        stripped = strip_block_pointer(text)
+    except ConfigError as exc:
+        return Item("codex developer_instructions", target, "error", str(exc))
+    if stripped == text:
+        return None
+    return Item("codex developer_instructions", target, "drift",
+                "the old vault pointer line is still in the engine block",
+                _encode(stripped, eol, bom))
+
+
+def custom_pointer_override(paths: g.Paths) -> Path | None:
+    """The data repo's own config/codex/developer-instructions.md if it still tells Codex
+    to read the vault's AGENTS.md (that text arrives in every folder). Never rewritten."""
+    path = paths.data / INSTRUCTIONS_SRC
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return None
+    return path if CUSTOM_POINTER.search(text) else None
+
+
+def custom_pointer_message(path: Path) -> str:
+    return (f"{path} still tells Codex to read the vault's AGENTS.md: developer_instructions "
+            f"arrives in every folder, so that line reaches unrecognised folders too (the "
+            f"SessionStart hook gives the pointer in recognised folders only); remove that "
+            f"line from the file, then run `{install_hint()}`")
+
+
+def user_level_message(state: str, target: Path) -> str:
+    if state == "exact":
+        return (f"{target} holds the vault pointer line that `setup --user-level` wrote; "
+                f"Codex reads that file in every folder; run: {g.update_all_command()}")
+    return (f"{target} holds a vault pointer line the engine did not write exactly, so it "
+            f"is left alone; Codex reads that file in every folder, including unrecognised "
+            f"ones; remove the line by hand")
+
+
+def pointer_statuses(paths: g.Paths) -> list[tuple[str, str]]:
+    """("WARN", message) per leftover of the old always-on vault pointer, for doctor
+    (every profile). Only existing files are looked at."""
+    out: list[tuple[str, str]] = []
+    home = codex_home()
+    if home.is_dir():
+        found, target = user_level_state(paths, home)
+        for state in ("exact", "foreign"):
+            if found in (state, "both"):
+                out.append(("WARN", user_level_message(state, target)))
+        if g.read_install_profile(paths.data) == "memory":
+            try:
+                text, _eol, _bom = _read_target(home / "config.toml")
+            except ConfigError:
+                text = ""
+            if block_has_pointer(text):
+                out.append(("WARN", f"{home / 'config.toml'}: the engine block still holds the "
+                                    f"old vault pointer line (Codex reads it in every folder); "
+                                    f"run: {g.update_all_command()}"))
+        custom = custom_pointer_override(paths)
+        if custom is not None:
+            out.append(("WARN", custom_pointer_message(custom)))
+    return out
 
 
 def placeholders(paths: g.Paths) -> dict[str, str]:
@@ -835,16 +1017,53 @@ def statuses(paths: g.Paths) -> list[tuple[str, str]]:
     legacy = legacy_rules_override(paths) if any(i.name in INSTRUCTION_ITEMS for i in items) else None
     if legacy is not None:
         out.append(("WARN", legacy_rules_message(legacy)))
-    return out
+    return out + pointer_statuses(paths)
 
 
 def has_drift(paths: g.Paths) -> bool:
     return any(item.status == "drift" for item in evaluate(paths, only_existing_homes=True))
 
 
+def cleanup_pointer(paths: g.Paths, write: bool, home: Path | None = None) -> list[str]:
+    """The old always-on vault pointer, removed (write=True) or just listed: the exact
+    line `setup --user-level` wrote into <CODEX_HOME>/AGENTS.md, and the old pointer line
+    inside the engine block of <CODEX_HOME>/config.toml. Nothing else is touched or
+    installed, so this is safe under the memory profile. Never creates ~/.codex."""
+    home = home or codex_home()
+    lines: list[str] = []
+    if not home.is_dir():
+        return lines
+    state, target = user_level_state(paths, home)
+    if state in ("exact", "both"):
+        if write:
+            _file, saved = remove_user_level_pointer(paths, home)
+            lines.append(f"removed the vault pointer line from {target}"
+                         + (f" (backup: {saved})" if saved else ""))
+        else:
+            lines.append(f"would remove the vault pointer line from {target}")
+    item = plan_block_pointer_strip(home)
+    if item is not None and item.status == "error":
+        lines.append(f"ERROR {item.target}: {item.message}")
+    elif item is not None:
+        if write:
+            (_item, saved), = install([item])
+            lines.append(f"removed the old vault pointer from the engine block in {item.target}"
+                         + (f" (backup: {saved})" if saved else ""))
+        else:
+            lines.append(f"would remove the old vault pointer from the engine block in {item.target}")
+    return lines
+
+
 def cmd_user_config(args: argparse.Namespace) -> None:
     data = Path(args.data).expanduser().resolve() if args.data else g.resolve_data_dir()
     paths = g.Paths(g.ENGINE, data)
+    if getattr(args, "cleanup_pointer", False):
+        done = cleanup_pointer(paths, write=bool(args.install))
+        for line in done:
+            print(line)
+        if not done:
+            print("user-config: no old vault pointer to remove")
+        sys.exit(1 if any(l.startswith("ERROR") for l in done) else 0)
     items = evaluate(paths)
     if not items:
         print("user-config: no config templates (nothing in defaults/config or <data>/config)")
@@ -879,6 +1098,11 @@ def register(sub: argparse._SubParsersAction) -> None:
                         help="report drift, exit 1 if any (default)")
     parser.add_argument("--install", action="store_true",
                         help="apply the templates, backing up each file before its first change")
+    parser.add_argument("--cleanup-pointer", action="store_true",
+                        help="only remove the old always-on Codex vault pointer (the line "
+                             "setup --user-level wrote into ~/.codex/AGENTS.md, and the old "
+                             "line in the engine block of config.toml); with --install it "
+                             "writes, without it it only lists; works on every profile")
     parser.add_argument("--force", action="store_true",
                         help="let --install run even when the vault is on the memory profile")
     parser.add_argument("--data", help="data dir (default: resolve_data_dir())")

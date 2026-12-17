@@ -449,15 +449,17 @@ def _post_update(engine: Path, data: Path, args, *, moved: bool, migrate: bool =
     _handle_agents_md(engine, data, args)
     config_ok = True
     if memory_only:
-        print("profile memory: skipping the agents, models, codex-hooks and user-config "
-              "steps (orchestration layer not installed)")
+        print("profile memory: skipping the agents, models and user-config steps "
+              "(orchestration layer not installed); Codex gets only the vault-pointer hook")
         _claude_hooks_step(engine, data, args)
+        _codex_hooks_step(engine, data, args)
     else:
         _agents_step(engine, data, args)
         _claude_hooks_step(engine, data, args)
         _models_step(engine, data, args)
         _codex_hooks_step(engine, data, args)
         config_ok = _user_config_step(engine, data, args)
+    _codex_pointer_cleanup_step(engine, data, args)
     print("running: doctor")
     result = run_step(engine, data, ["doctor"])
     _print_step_output(result)
@@ -705,6 +707,29 @@ def _user_config_step(engine: Path, data: Path, args) -> bool:
         print(f"user config: writing failed ({exc}); manual: fix the error, then run {command}")
         return False
     return ok
+
+
+def _codex_pointer_cleanup_step(engine: Path, data: Path, args) -> None:
+    """Removes the old always-on Codex vault pointer (the line `setup --user-level` wrote
+    into <CODEX_HOME>/AGENTS.md when it matches exactly, and the old line in the engine
+    block of config.toml), on every profile; the vault pointer comes from the SessionStart
+    hook now. ~/.codex belongs to the user, so only --all writes. Nothing else is touched.
+    Skipped without a Codex folder or when the engine lacks the command."""
+    codex_hooks = sys.modules.get("codex_hooks")
+    if codex_hooks is None or not codex_hooks.codex_home().is_dir():
+        return
+    result = run_step(engine, data, ["user-config", "--cleanup-pointer"])
+    pending = [l for l in result.stdout.splitlines() if l.startswith("would ")]
+    if result.returncode != 0 or not pending:
+        return
+    print("\nOld Codex vault pointer (it now comes from the SessionStart hook):")
+    for line in pending:
+        print(f"  {line}")
+    if not getattr(args, "all", False):
+        print(f"remove it with: {update_all_command(engine)}")
+        return
+    done = run_step(engine, data, ["user-config", "--cleanup-pointer", "--install"])
+    _print_step_output(done)
 
 
 # --- update command: CI pin ---------------------------------------------------
