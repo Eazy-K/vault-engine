@@ -255,12 +255,41 @@ class TestOrchestrationContextHook(Base):
         self.assertEqual(self.context(), self.pointer() + "\n\nMy own rule.")
         self.assertEqual(self.context({"VAULT_ORCH": "off"}), self.pointer())
 
+    def hook_without_env(self, saved):
+        """Runs the hook in-process with no VAULT_DATA/VAULT_HOME and the user-saved
+        value (Windows registry) replaced by `saved`, so the machine's own is never read."""
+        import contextlib
+        import importlib.util
+        import io
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location(
+            "orch_ctx_hook", HOOKS / "orchestration-context.py")
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        gate = hook._load_gate()
+        env = {k: v for k, v in os.environ.items() if k not in ("VAULT_DATA", "VAULT_HOME")}
+        payload = {"hook_event_name": "SessionStart", "source": "startup", "cwd": str(self.tmp)}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(gate, "saved_data_dir", return_value=saved), \
+                mock.patch.object(hook, "_load_gate", return_value=gate), \
+                mock.patch("sys.stdin", io.StringIO(json.dumps(payload))), \
+                contextlib.redirect_stdout(out):
+            hook.main()
+        return out.getvalue()
+
+    def test_data_folder_found_without_the_env_variable(self):
+        """A Codex started without VAULT_DATA gets the pointer from the value saved for the
+        user (Windows registry), the way graph.resolve_data_dir finds it."""
+        out = self.hook_without_env(str(self.data))
+        text = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+        self.assertTrue(text.startswith(self.pointer()), text)
+        self.assertIn(self.rule(), text)
+
     def test_no_data_folder_means_no_pointer(self):
-        env = self.env()
-        del env["VAULT_DATA"]
-        proc = self.run_hook("orchestration-context.py", {"source": "startup"}, env)
-        hso = json.loads(proc.stdout)["hookSpecificOutput"]
-        self.assertNotIn("Vault: read", hso["additionalContext"])
+        out = self.hook_without_env(None)
+        text = json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
+        self.assertNotIn("Vault: read", text)
 
     def test_spawned_subagents_get_nothing(self):
         for first in ({"type": "session_meta", "payload": {

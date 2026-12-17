@@ -103,6 +103,16 @@ class TestBlockStrip(Base):
         self.assertEqual(user_config.cleanup_pointer(self.paths, write=True), [])
         self.assertEqual((self.home / "config.toml").read_bytes(), before)
 
+    def test_memory_profile_strips_only_the_pointer_line(self):
+        (self.data / "vault.config.json").write_text('{"profile": "memory"}', encoding="utf-8")
+        (self.home / "config.toml").write_text(self.OLD, encoding="utf-8", newline="\n")
+        self.assertEqual(len(user_config.cleanup_pointer(self.paths, write=True)), 1)
+        expected = self.OLD.replace(
+            "Vault: read C:/x/vault/AGENTS.md first and follow it.\n\n", "", 1)
+        text = (self.home / "config.toml").read_text(encoding="utf-8")
+        self.assertEqual(text, expected)
+        self.assertEqual(user_config.cleanup_pointer(self.paths, write=True), [])
+
     def test_lines_outside_the_engine_block_are_never_touched(self):
         text = ("developer_instructions = '''\nVault: read C:/x/AGENTS.md first and follow it.\n'''\n")
         (self.home / "config.toml").write_text(text, encoding="utf-8", newline="\n")
@@ -137,6 +147,19 @@ class TestCustomTemplate(Base):
         self.assertEqual(custom.read_text(encoding="utf-8"), text)
         custom.write_text("Test output: x.\n", encoding="utf-8")
         self.assertEqual(user_config.pointer_statuses(self.paths), [])
+
+
+class TestContextHint(test_memory_profile.Base):
+    hint = test_memory_profile.TestContextStaleCheck.hint
+
+    def test_hint_only_while_the_pointer_hook_is_not_approved(self):
+        data = self.tmp / "data"
+        self.init(data, profile="memory")
+        line = "Codex has not approved the vault-pointer hook (x), fix: open Codex and run /hooks"
+        with mock.patch("codex_hooks.pointer_hook_warning", return_value=line):
+            self.assertIn("<!-- " + line + " -->", self.hint(data))
+        with mock.patch("codex_hooks.pointer_hook_warning", return_value=None):
+            self.assertNotIn("/hooks", self.hint(data))
 
 
 class TestUnapprovedHookWarning(Base):

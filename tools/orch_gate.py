@@ -66,6 +66,28 @@ def data_dir_from_env() -> str | None:
     return os.path.expanduser(raw) if raw else None
 
 
+def saved_data_dir() -> str | None:
+    """VAULT_DATA (or VAULT_HOME) as saved for the Windows user (what `setx` wrote), or
+    None; always None off Windows. Read-only; the same lookup as graph.saved_data_dir for
+    processes, like a Codex started from the Start menu, that never saw the variable."""
+    try:
+        import winreg
+    except ImportError:
+        return None
+    for name in ("VAULT_DATA", "VAULT_HOME"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+                value, kind = winreg.QueryValueEx(key, name)
+        except OSError:
+            continue
+        value = str(value)
+        if kind == getattr(winreg, "REG_EXPAND_SZ", 2):
+            value = os.path.expandvars(value)
+        if value:
+            return os.path.expanduser(value)
+    return None
+
+
 def effective_profile(data) -> str:
     """The profile this session behaves as: "memory" if the install profile is
     memory or VAULT_ORCH is off, else "full"."""

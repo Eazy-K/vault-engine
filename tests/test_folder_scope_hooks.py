@@ -268,7 +268,15 @@ class TestCodexHooksFollowScope(codex_switch.Base):
     def test_off_and_memory_unchanged_in_a_recognised_folder(self):
         for name in self.NAMES:
             with self.subTest(hook=name):
-                self.assertEqual(self.observe(name, self.tmp, {"VAULT_ORCH": "off"}), ([], []))
+                outputs, events = self.observe(name, self.tmp, {"VAULT_ORCH": "off"})
+                if name == "orchestration-context":
+                    # the vault pointer follows the folder, not VAULT_ORCH; the rule stays off
+                    self.assertEqual(events, [])
+                    self.assertEqual(len(outputs), 1)
+                    self.assertIn("Vault: read", outputs[0])
+                    self.assertNotIn("delegate", outputs[0].lower())
+                else:
+                    self.assertEqual((outputs, events), ([], []))
 
     def test_subagent_log_still_prints_json_outside(self):
         env = self.env()

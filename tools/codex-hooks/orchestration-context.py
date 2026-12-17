@@ -45,6 +45,20 @@ def _load_gate():
     return module
 
 
+def _data_dir(gate):
+    """VAULT_DATA / VAULT_HOME from the process environment, else the value saved for the
+    Windows user (like graph.resolve_data_dir), so a Codex started without the variable
+    still finds the vault. None when neither exists."""
+    for finder in (getattr(gate, "data_dir_from_env", None), getattr(gate, "saved_data_dir", None)):
+        try:
+            value = finder() if finder else None
+        except Exception:
+            value = None
+        if value:
+            return value
+    return os.environ.get("VAULT_DATA") or os.environ.get("VAULT_HOME") or None
+
+
 def _is_subagent_rollout(raw) -> bool:
     if not isinstance(raw, str) or not raw:
         return False
@@ -135,8 +149,9 @@ def main() -> None:
         try:
             gate = _load_gate()
             start = gate.codex_start(payload)
-            scope = bool(gate.in_scope(start, gate.data_dir_from_env()))
-            active = bool(gate.active(start=start))
+            data = _data_dir(gate)
+            scope = bool(gate.in_scope(start, data))
+            active = bool(gate.active(data=data, start=start))
         except Exception:
             pass
         if not scope and not active:
@@ -144,10 +159,7 @@ def main() -> None:
         if isinstance(payload, dict) and (
                 payload.get("agent_id") or _is_subagent_rollout(payload.get("transcript_path"))):
             return
-        try:
-            data = gate.data_dir_from_env() if gate else os.environ.get("VAULT_DATA")
-        except Exception:
-            data = os.environ.get("VAULT_DATA")
+        data = _data_dir(gate)
         # two independent conditions: the pointer follows the folder only (any profile,
         # VAULT_ORCH included), the rule follows the whole orchestration gate
         pieces = []

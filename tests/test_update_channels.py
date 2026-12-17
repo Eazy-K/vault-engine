@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import contextlib
 import subprocess
 import sys
 import tempfile
@@ -20,7 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_update import Args, UpdateTestCase, _commit, _run, _write, update  # noqa: E402
 
 OK = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
-POST_STEPS = ("_agents_step", "_claude_hooks_step", "_models_step", "_codex_hooks_step")
+POST_STEPS = ("_agents_step", "_claude_hooks_step", "_models_step", "_codex_hooks_step",
+              "_codex_pointer_cleanup_step")
 
 
 class DevChannelCase(UpdateTestCase):
@@ -41,7 +43,11 @@ class DevChannelCase(UpdateTestCase):
         return _run(["git", "rev-parse", "HEAD"], self.engine).stdout.strip()
 
     def run_update(self, **kw):
-        with mock.patch("update.run_step", return_value=OK) as steps, \
+        # the cleanup step looks at the machine's real Codex folder; keep it out of here
+        step = update._codex_pointer_cleanup_step
+        cleanup = (contextlib.nullcontext() if isinstance(step, mock.Mock)
+                   else mock.patch("update._codex_pointer_cleanup_step"))
+        with mock.patch("update.run_step", return_value=OK) as steps, cleanup, \
                 redirect_stdout(StringIO()) as buf:
             try:
                 update.cmd_update(Args(**kw))
@@ -203,7 +209,7 @@ class TestSharedPostUpdateSteps(DevChannelCase):
             update.cmd_update(Args())
         self.assertEqual(order, ["migrate", "setup", "_handle_agents_md", "_agents_step",
                                  "_claude_hooks_step", "_models_step", "_codex_hooks_step",
-                                 "doctor"])
+                                 "_codex_pointer_cleanup_step", "doctor"])
 
 
 class TestConsent(unittest.TestCase):
@@ -248,6 +254,25 @@ class TestConsent(unittest.TestCase):
             with self.subTest(step=step):
                 calls, _out = self._run(step, dry, all=True, yes=True)
                 self.assertEqual(calls[-1], install)
+
+    def test_pointer_cleanup_writes_only_with_all_and_is_quiet_when_clean(self):
+        pending = "would remove the old vault pointer from the engine block in x\n"
+        install = ["user-config", "--cleanup-pointer", "--install"]
+        for kw in ({}, {"yes": True}):
+            calls, out = self._run("_codex_pointer_cleanup_step", pending, **kw)
+            self.assertEqual(calls, [["user-config", "--cleanup-pointer"]])
+            self.assertIn("update --all", out)
+        calls, _out = self._run("_codex_pointer_cleanup_step", pending, all=True)
+        self.assertEqual(calls[-1], install)
+        # second run: nothing pending, so no write and no output
+        calls, out = self._run("_codex_pointer_cleanup_step",
+                               "user-config: no old vault pointer to remove\n", all=True)
+        self.assertEqual(calls, [["user-config", "--cleanup-pointer"]])
+        self.assertEqual(out, "")
+        shutil.rmtree(self.home / ".codex")
+        with mock.patch("update.run_step") as m:
+            update._codex_pointer_cleanup_step(self.engine, self.tmp / "data", Args(all=True))
+        m.assert_not_called()
 
     def test_codex_hooks_flag_installs(self):
         calls, _out = self._run("_codex_hooks_step", "would update: x\n", codex_hooks=True)

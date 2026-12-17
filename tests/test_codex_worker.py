@@ -98,7 +98,7 @@ class CodexWorkerTests(unittest.TestCase):
         self.data = root / "vault-data"
         (self.data / ".graph").mkdir(parents=True)
 
-    def run_cli(self, *extra, mode="ok", worktree=None, task=True, data="default"):
+    def run_cli(self, *extra, mode="ok", worktree=None, task=True, data="default", env_extra=None):
         cmd = [sys.executable, str(GRAPH_PATH), "codex-worker",
                *(["--task", str(self.task)] if task else []),
                "--worktree", str(worktree or self.wt), "--out", str(self.out),
@@ -106,6 +106,7 @@ class CodexWorkerTests(unittest.TestCase):
         env = {**os.environ, **ENV_GIT, "FAKE_MODE": mode}
         env.pop("VAULT_HOME", None)
         env["VAULT_DATA"] = str(self.data if data == "default" else data)  # never the real vault
+        env.update(env_extra or {})
         for k in ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID"):
             env.pop(k, None)
         return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
@@ -351,6 +352,24 @@ class CodexWorkerTests(unittest.TestCase):
         for k in ("budget", "class", "max_turns"):
             self.assertNotIn(k, e)
             self.assertNotIn(k, rep)
+
+    @unittest.skipIf(tomllib is None, "trust check needs tomllib")
+    def test_unapproved_pointer_hook_warns_on_stderr_and_still_runs(self):
+        import codex_hooks
+        home = Path(self._tmp.name) / "codex-home"
+        home.mkdir()
+        settings, _ = codex_hooks.merge({}, codex_hooks.MEMORY_HOOK_LIST)
+        (home / "hooks.json").write_text(json.dumps(settings), encoding="utf-8")
+        r = self.run_cli(env_extra={"CODEX_HOME": str(home)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("codex-worker: WARNING: Codex has not approved the vault-pointer hook",
+                      r.stderr)
+        self.assertIn("/hooks", r.stderr)
+        self.assertTrue((self.out / "prompt.md").exists())  # it ran
+        clean = Path(self._tmp.name) / "no-codex"
+        r = self.run_cli(env_extra={"CODEX_HOME": str(clean)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("WARNING", r.stderr)
 
     def test_run_passes_flags_and_prompt_to_codex(self):
         r = self.run_cli("--model", "m-x", "--effort", "high", "--config-trim", "ignore-user-config")
