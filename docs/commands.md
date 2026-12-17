@@ -109,7 +109,7 @@ The `models` command also sets the verifier: `--worker-verify <model>` and `--wo
 `python tools/graph.py queue-runner [run] [--dry-run] [--print-schedule] [--time HH:MM] [--timeout <s>] [--claude <exe>] [--force]` (also `python -I tools/queue_runner.py ...`) is the queue runner that turns the oldest `ready` task into a PR without a human prompt. One task per run; merging stays with you. It refuses to run (exit 2) unless this computer's `.graph/machine.json` has a `queue` block with `"enabled": true`, a non-empty `projects` allowlist and a positive dollar ceiling per task:
 
 ```json
-{"queue": {"enabled": true, "projects": ["vault-engine", "diet-tracker"],
+{"queue": {"enabled": true, "projects": ["vault-engine", "my-app"],
            "budgets_usd": 5, "max_turns": 80}}
 ```
 
