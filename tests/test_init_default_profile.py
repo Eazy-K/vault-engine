@@ -136,6 +136,15 @@ class TestInitDefaultProfile(unittest.TestCase):
         line = next(x for x in buf.getvalue().splitlines() if "install profile: memory" in x)
         self.assertIn(ENABLE, line)
 
+    def test_folder_with_agents_md_but_no_config_stays_full(self):
+        # A vault from before vault.config.json existed: AGENTS.md is there, the config is not.
+        data = self.tmp / "old"
+        data.mkdir()
+        (data / "AGENTS.md").write_text("# AGENTS.md\n", encoding="utf-8", newline="\n")
+        self.init(data)
+        self.assertNotEqual(self.config(data).get("profile"), "memory")
+        self.assertEqual(graph.read_install_profile(data), "full")
+
 
 if __name__ == "__main__":
     unittest.main()

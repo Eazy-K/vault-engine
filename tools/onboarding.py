@@ -316,9 +316,10 @@ def cmd_init(args: argparse.Namespace) -> None:
     if not getattr(args, "profile", None):
         g.warn_invalid_profile(target, "init")  # --profile rewrites the value below
     old_profile = g.read_install_profile(target)
-    # A new vault (no vault.config.json yet) installs the memory profile unless
-    # --profile says otherwise; an existing vault keeps what it has.
-    defaulted_to_memory = not getattr(args, "profile", None) and not config_path.is_file()
+    # A new vault (no vault.config.json and no AGENTS.md yet) installs the memory profile
+    # unless --profile says otherwise; an existing vault keeps what it has.
+    is_new = not config_path.is_file() and not (target / "AGENTS.md").is_file()
+    defaulted_to_memory = not getattr(args, "profile", None) and is_new
     if defaulted_to_memory:
         args.profile = "memory"
     profile = getattr(args, "profile", None) or old_profile
