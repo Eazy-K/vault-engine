@@ -749,10 +749,20 @@ class TestSetup(unittest.TestCase):
         line = f"@{self.data.as_posix()}/AGENTS.md"
         claude_md_text = (self.home / ".claude" / "CLAUDE.md").read_text(encoding="utf-8")
         self.assertEqual(claude_md_text.count(line), 1)
-        codex_text = (self.home / ".codex" / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertEqual(codex_text.count(self.data.as_posix()), 1)
+        # Codex gets its vault pointer from the SessionStart hook, never from this file
+        self.assertFalse((self.home / ".codex" / "AGENTS.md").exists())
 
-    def test_user_level_uses_codex_home(self):
+    def test_user_level_leaves_an_existing_codex_agents_file_alone(self):
+        codex_md = self.home / ".codex" / "AGENTS.md"
+        codex_md.parent.mkdir(parents=True)
+        codex_md.write_text("my own rules\n", encoding="utf-8")
+        with mock.patch("pathlib.Path.home", return_value=self.home), \
+             mock.patch.dict(os.environ, {}, clear=True), \
+             redirect_stdout(StringIO()):
+            onboarding.cmd_setup(self._args(user_level=True))
+        self.assertEqual(codex_md.read_text(encoding="utf-8"), "my own rules\n")
+
+    def test_user_level_does_not_use_codex_home(self):
         custom_codex_home = self.tmp / "custom-codex-home"
         args = self._args(user_level=True)
         with mock.patch("pathlib.Path.home", return_value=self.home), \
@@ -760,8 +770,7 @@ class TestSetup(unittest.TestCase):
              redirect_stdout(StringIO()):
             onboarding.cmd_setup(args)
             onboarding.cmd_setup(args)
-        codex_text = (custom_codex_home / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertEqual(codex_text.count(self.data.as_posix()), 1)
+        self.assertFalse((custom_codex_home / "AGENTS.md").exists())
         self.assertFalse((self.home / ".codex" / "AGENTS.md").exists())
 
     def test_env_uses_setx_when_unset(self):

@@ -239,9 +239,13 @@ class TestEditedWorkerFiles(DoctorBase):
 class TestResumeDedup(orch.Base):
     RULE = orch.RULE_FILE.read_text(encoding="utf-8").replace("\r\n", "\n").strip("\n")
 
-    def rollout(self, with_rule=True, name="rollout.jsonl") -> Path:
+    def rollout(self, with_rule=True, name="rollout.jsonl", with_pointer=True) -> Path:
         path = self.tmp / name
         records = [{"type": "session_meta", "payload": {"id": "s", "source": "cli"}}]
+        if with_pointer:
+            records.append({"type": "response_item", "payload": {
+                "type": "message", "role": "developer",
+                "content": [{"type": "input_text", "text": self.pointer()}]}})
         if with_rule:
             records.append({"type": "response_item", "payload": {
                 "type": "message", "role": "developer",
@@ -263,7 +267,8 @@ class TestResumeDedup(orch.Base):
         for source in ("startup", "clear", "compact"):
             with self.subTest(source=source):
                 out = self.emit(source, rollout)
-                self.assertEqual(json.loads(out)["hookSpecificOutput"]["additionalContext"], self.RULE)
+                self.assertEqual(json.loads(out)["hookSpecificOutput"]["additionalContext"],
+                                 self.pointer() + "\n\n" + self.RULE)
 
     def test_resume_with_the_rule_in_history_injects_nothing(self):
         self.assertEqual(self.emit("resume", self.rollout()), "")
@@ -271,6 +276,13 @@ class TestResumeDedup(orch.Base):
     def test_resume_without_the_rule_injects(self):
         out = self.emit("resume", self.rollout(with_rule=False))
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["additionalContext"], self.RULE)
+        # a history without either text gets both, a history with only the rule gets the pointer
+        both = self.emit("resume", self.rollout(with_rule=False, with_pointer=False))
+        self.assertEqual(json.loads(both)["hookSpecificOutput"]["additionalContext"],
+                         self.pointer() + "\n\n" + self.RULE)
+        only_rule = self.emit("resume", self.rollout(with_pointer=False))
+        self.assertEqual(json.loads(only_rule)["hookSpecificOutput"]["additionalContext"],
+                         self.pointer())
 
     def test_unreadable_or_missing_transcript_injects(self):
         for transcript in (self.tmp / "missing.jsonl", self.tmp, None):

@@ -134,11 +134,18 @@ class TestRefusingCommandsValues(Base):
             with self.subTest(value=value):
                 data = self.tmp / "d"
                 self.write_config(data, profile=value)
-                res = self.codex_install(data)
+                res = self.run_cmd(data, "codex-hooks", "--install", "--agents-only",
+                                   "--hooks", str(self.tmp / "h.json"),
+                                   "--agents-dir", str(self.tmp / "a"))
                 self.assertNotEqual(res.returncode, 0)
                 self.assertIn("memory profile", res.stderr)
                 self.assertNotIn("warning", res.stderr)
-                self.assertFalse((self.tmp / "h.json").exists())
+                # the plain install is memory too: only the pointer hook, no workers
+                res = self.codex_install(data)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertFalse((self.tmp / "a").exists())
+                self.assertTrue((self.tmp / "h.json").exists())
+                (self.tmp / "h.json").unlink()
 
     def test_unknown_value_warns_once_and_proceeds_on_each_command(self):
         data = self.tmp / "d"
@@ -247,7 +254,7 @@ class TestInitCommitsProfileSwitch(Base):
         self.assertIn("doctor", out)  # points at the leftovers
         back = self.init(data, profile="full")
         self.assertIn("profile: memory -> full", back)
-        self.assertNotIn("leftovers", back)
+        self.assertNotIn("the leftovers", back)  # (not "leftovers": a checkout path may hold it)
         self.assertEqual(self.git(data, "status", "--porcelain").strip(), "")
 
     def test_same_profile_makes_no_commit(self):
@@ -337,9 +344,11 @@ class TestDoctorLeftovers(DoctorBase):
                          "subagent-log (SubagentStop)", "permission-request (PermissionRequest)",
                          "orchestration-context (SessionStart)", "worker-low.md", "worker-verify.md",
                          "codex-worker", "agent-guard.py (PreToolUse)", "git-guard.py (PreToolUse)",
-                         "orchestration-context.py (SessionStart)", "worker-low.toml",
+                         "worker-low.toml",
                          "worker-viewer.toml"):
             self.assertIn(expected, block)
+        # the Codex vault-pointer hook is installed under memory on purpose
+        self.assertNotIn("orchestration-context.py", block)
         for foreign in ("my-own", "my-codex-hook"):
             self.assertNotIn(foreign, block)
         # the memory hooks are not leftovers

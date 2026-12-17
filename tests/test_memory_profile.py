@@ -277,7 +277,7 @@ class TestUpdateMemory(Base):
         self.write_config(data, profile="memory")
         result, calls, steps, out = self.run_post(data, moved=True)
         self.assertTrue(result)
-        self.assertEqual(steps, ["_claude_hooks_step"])
+        self.assertEqual(steps, ["_claude_hooks_step", "_codex_hooks_step"])
         self.assertIn("profile memory: skipping", out)
         setup = [c for c in calls if c[0] == "setup"][0]
         self.assertIn("--no-agents", setup)
@@ -573,8 +573,6 @@ class TestDirectInstallCommands(Base):
         return {
             "models": (["models", "--apply", "--settings", str(settings), "--agents-dir", str(agents)],
                        [settings]),
-            "codex-hooks": (["codex-hooks", "--install", "--hooks", str(hooks),
-                             "--agents-dir", str(cagents)], [hooks, cagents]),
             "codex-hooks-agents-only": (["codex-hooks", "--install", "--agents-only",
                                          "--hooks", str(hooks), "--agents-dir", str(cagents)],
                                         [cagents]),

@@ -212,14 +212,14 @@ Explain: this tells your coding agent(s) where the engine and the notes live.
 python "<projects folder>/vault-engine/tools/graph.py" setup --data "<projects folder>/vault" --yes
 ```
 
-If the user works with **Codex** (in addition to or instead of Claude Code), add
-`--user-level`:
-```
-python "<projects folder>/vault-engine/tools/graph.py" setup --data "<projects folder>/vault" --yes --user-level
-```
-(`--user-level` is needed for Codex because Codex does not read `AGENTS.md` files above
-the git root of the repo it's running in — this adds a pointer in `~/.codex/AGENTS.md`
-so it's picked up everywhere.)
+Codex needs nothing extra here: it gets the "read the vault's `AGENTS.md` first" instruction
+from the `orchestration-context.py` SessionStart hook (`codex-hooks --install`, or
+`update --all`; approve it once with `/hooks` inside Codex), and only in a folder the engine
+recognises. Do not tell Codex users to run `setup --user-level`: it no longer writes
+`~/.codex/AGENTS.md` (a line there would reach every folder). It still adds the routing line
+to `~/.claude/CLAUDE.md` for Claude Code, if the user wants Claude to find the vault in every
+folder. `update --all` removes the line an older `--user-level` wrote into
+`~/.codex/AGENTS.md` when it matches exactly; a different line is left alone and `doctor` warns.
 
 Codex orchestrator parity (`tools/codex-hooks/`, `tools/codex-agents/`, `tools/codex_hooks.py` and the parity list) is kept and installable and follows the same gate as the Claude hooks (`tools/orch_gate.py`: install profile, `VAULT_ORCH` and the folder scope in `docs/commands.md`, "Which folders get the orchestration layer"); no new Codex-only features since 2026-11-08. Codex runs as a worker under the Claude orchestrator (ADR 0014 in the user's vault).
 
@@ -381,7 +381,7 @@ End with a short, plain-language summary covering:
   4. Remove the routing lines. Delete `<projects folder>/CLAUDE.md` if it only has the
      `@…/AGENTS.md` line Step 6 wrote; otherwise remove just that line. With `--user-level`:
      remove the vault line (`@…/AGENTS.md`) from `CLAUDE.md` in every Claude config dir and the
-     line "Context and rules are in …/AGENTS.md" from `~/.codex/AGENTS.md`; delete either file if
+     line "Context and rules are in …/AGENTS.md" an older engine wrote into `~/.codex/AGENTS.md`; delete either file if
      it is then empty (the engine creates it when it is missing).
   5. Remove the environment variables. Windows:
      `reg delete HKCU\Environment /v VAULT_ENGINE /f` and the same with `VAULT_DATA`

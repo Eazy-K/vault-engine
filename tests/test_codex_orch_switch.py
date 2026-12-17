@@ -52,6 +52,12 @@ class Base(unittest.TestCase):
         env.update(extra or {})
         return env
 
+    def pointer(self) -> str:
+        return f"Vault: read {self.data.resolve().as_posix()}/AGENTS.md first and follow it."
+
+    def rule(self) -> str:
+        return RULE_FILE.read_text(encoding="utf-8").replace("\r\n", "\n").strip("\n")
+
     def run_hook(self, script: str, payload, env: dict) -> subprocess.CompletedProcess:
         proc = subprocess.run([sys.executable, "-I", str(HOOKS / script)],
                               input=json.dumps(payload), capture_output=True, text=True,
@@ -99,12 +105,16 @@ class TestCodexHooksInert(Base):
 
     def test_inert_with_vault_orch_off(self):
         for name in self.cases():
+            if name == "orchestration-context":
+                continue  # the vault pointer still arrives; see TestOrchestrationContextHook
             for value in ("off", "0", "FALSE", "No"):
                 with self.subTest(hook=name, value=value):
                     self.assertEqual(self.observe(name, {"VAULT_ORCH": value}), ([], []))
 
     def test_inert_with_memory_profile(self):
         for name in self.cases():
+            if name == "orchestration-context":
+                continue  # the vault pointer still arrives; see TestOrchestrationContextHook
             with self.subTest(hook=name):
                 self.assertEqual(self.observe(name, profile="memory"), ([], []))
 
@@ -152,9 +162,9 @@ class TestCodexHooksInert(Base):
                     self.assertTrue(log.exists() and log.read_text(encoding="utf-8").strip(),
                                     "subagent-log did not log although the gate is broken")
                 elif script == "orchestration-context.py":
-                    expected = RULE_FILE.read_text(encoding="utf-8").replace("\r\n", "\n").strip("\n")
+                    # a broken gate counts as recognised and active: pointer and rule
                     self.assertEqual(json.loads(out)["hookSpecificOutput"]["additionalContext"],
-                                     expected)
+                                     self.pointer() + "\n\n" + self.rule())
                 else:
                     self.assertTrue(out, "hook went silent although the gate is broken")
 
@@ -186,44 +196,111 @@ class TestCodexHooksInert(Base):
 
 
 class TestOrchestrationContextHook(Base):
+    """Two independent texts: the vault pointer (recognised folder, any profile, any
+    VAULT_ORCH) and the orchestration rule (only while the whole gate is active)."""
+
     def emit(self, extra=None, profile=None, payload=None) -> str:
         payload = payload or {"hook_event_name": "SessionStart", "session_id": "s",
                               "source": "startup"}
         return self.run_hook("orchestration-context.py", payload,
                              self.env(extra, profile)).stdout.strip()
 
-    def test_emits_the_rule_when_active(self):
-        out = self.emit()
+    def context(self, *args, **kwargs):
+        out = self.emit(*args, **kwargs)
+        if not out:
+            return ""
         hso = json.loads(out)["hookSpecificOutput"]
         self.assertEqual(hso["hookEventName"], "SessionStart")
-        expected = RULE_FILE.read_text(encoding="utf-8").replace("\r\n", "\n").strip("\n")
-        self.assertEqual(hso["additionalContext"], expected)
-        self.assertIn("worker-low", hso["additionalContext"])
+        return hso["additionalContext"]
 
-    def test_emits_nothing_when_off_or_memory(self):
-        self.assertEqual(self.emit({"VAULT_ORCH": "off"}), "")
-        self.assertEqual(self.emit(profile="memory"), "")
+    def rollout(self, *texts, name="rollout.jsonl", first=None):
+        path = self.tmp / name
+        records = [first or {"type": "session_meta", "payload": {"source": "cli"}}]
+        records += [{"type": "response_item", "payload": {"text": t}} for t in texts]
+        path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+        return str(path)
 
-    def test_data_repo_copy_replaces_the_default(self):
+    def resume(self, rollout, extra=None, profile=None):
+        return self.context(extra, profile, payload={
+            "hook_event_name": "SessionStart", "session_id": "s", "source": "resume",
+            "transcript_path": rollout})
+
+    def test_pointer_and_rule_when_active(self):
+        text = self.context()
+        self.assertEqual(text, self.pointer() + "\n\n" + self.rule())
+        self.assertIn("worker-low", text)
+
+    def test_pointer_alone_with_off_or_memory(self):
+        self.assertEqual(self.context({"VAULT_ORCH": "off"}), self.pointer())
+        self.assertEqual(self.context(profile="memory"), self.pointer())
+
+    def test_nothing_in_an_unrecognised_folder(self):
+        other = self.tmp / "elsewhere"
+        other.mkdir()
+        payload = {"hook_event_name": "SessionStart", "session_id": "s", "source": "startup",
+                   "cwd": str(other)}
+        # temp folder is a project root in setUp; point the roots somewhere else
+        _isolation.recognise_folders(self.data, self.tmp / "unrelated-root")
+        for extra, profile in (({}, None), ({"VAULT_ORCH": "off"}, None), ({}, "memory")):
+            self.assertEqual(self.emit(extra, profile, payload), "", (extra, profile))
+        payload["cwd"] = str(self.tmp / "unrelated-root")
+        (self.tmp / "unrelated-root").mkdir()
+        (self.data / "vault.config.json").write_text('{"profile": "full"}', encoding="utf-8")
+        self.assertEqual(self.context(payload=payload), self.pointer() + "\n\n" + self.rule())
+
+    def test_data_repo_copy_replaces_the_default_rule(self):
         custom = self.data / "config" / "codex"
         custom.mkdir(parents=True)
         (custom / "orchestration-instructions.md").write_text("My own rule.\n", encoding="utf-8")
-        hso = json.loads(self.emit())["hookSpecificOutput"]
-        self.assertEqual(hso["additionalContext"], "My own rule.")
-        self.assertEqual(self.emit({"VAULT_ORCH": "off"}), "")
+        self.assertEqual(self.context(), self.pointer() + "\n\nMy own rule.")
+        self.assertEqual(self.context({"VAULT_ORCH": "off"}), self.pointer())
 
-    def test_spawned_subagents_get_no_rule(self):
-        rollout = self.tmp / "rollout.jsonl"
-        rollout.write_text(json.dumps({"type": "session_meta", "payload": {
-            "source": {"subagent": {"thread_spawn": {}}}, "parent_thread_id": "p"}}) + "\n",
-            encoding="utf-8")
-        payload = {"hook_event_name": "SessionStart", "session_id": "s", "source": "startup",
-                   "transcript_path": str(rollout)}
+    def test_no_data_folder_means_no_pointer(self):
+        env = self.env()
+        del env["VAULT_DATA"]
+        proc = self.run_hook("orchestration-context.py", {"source": "startup"}, env)
+        hso = json.loads(proc.stdout)["hookSpecificOutput"]
+        self.assertNotIn("Vault: read", hso["additionalContext"])
+
+    def test_spawned_subagents_get_nothing(self):
+        for first in ({"type": "session_meta", "payload": {
+                "source": {"subagent": {"thread_spawn": {}}}, "parent_thread_id": "p"}},):
+            rollout = self.rollout(first=first)
+            for extra, profile in (({}, None), ({"VAULT_ORCH": "off"}, None), ({}, "memory")):
+                payload = {"hook_event_name": "SessionStart", "session_id": "s",
+                           "source": "startup", "transcript_path": rollout}
+                self.assertEqual(self.emit(extra, profile, payload), "")
+        payload = {"hook_event_name": "SessionStart", "source": "startup", "agent_id": "x"}
         self.assertEqual(self.emit(payload=payload), "")
 
-    def test_rule_is_not_in_the_static_instructions(self):
+    def test_resume_adds_only_the_missing_piece(self):
+        rule_first = self.rule().splitlines()[0]
+        both = self.rollout(self.pointer(), rule_first, name="both.jsonl")
+        only_pointer = self.rollout(self.pointer(), name="p.jsonl")
+        only_rule = self.rollout(rule_first, name="r.jsonl")
+        neither = self.rollout("hello", name="n.jsonl")
+        self.assertEqual(self.resume(both), "")
+        self.assertEqual(self.resume(only_pointer), self.rule())
+        self.assertEqual(self.resume(only_rule), self.pointer())
+        self.assertEqual(self.resume(neither), self.pointer() + "\n\n" + self.rule())
+        # a session that started with the layer off holds the pointer only: the rule is
+        # still withheld while the layer stays off
+        self.assertEqual(self.resume(only_pointer, {"VAULT_ORCH": "off"}), "")
+        self.assertEqual(self.resume(neither, {"VAULT_ORCH": "off"}), self.pointer())
+
+    def test_startup_ignores_the_rollout(self):
+        both = self.rollout(self.pointer(), self.rule().splitlines()[0])
+        payload = {"hook_event_name": "SessionStart", "source": "compact", "transcript_path": both}
+        self.assertEqual(self.context(payload=payload), self.pointer() + "\n\n" + self.rule())
+
+    def test_unreadable_rollout_injects_both(self):
+        for path in (str(self.tmp / "missing.jsonl"), str(self.tmp), None, ""):
+            self.assertEqual(self.resume(path), self.pointer() + "\n\n" + self.rule(), path)
+
+    def test_static_instructions_keep_only_the_test_output_rule(self):
         static = STATIC_FILE.read_text(encoding="utf-8")
-        self.assertIn("{VAULT_DATA}/AGENTS.md", static)  # the memory part stays
+        self.assertNotIn("AGENTS.md", static)
+        self.assertNotIn("Vault:", static)
         for needle in ("worker-low", "worker-medium", "spawn_agent", "Orchestration", "delegat"):
             self.assertNotIn(needle, static)
         self.assertIn("never pipe", static.lower())
@@ -315,15 +392,48 @@ class TestInstallIgnoresSwitchAndPreserves(Base):
         self.assertIn("Mine.", text)
         self.assertNotIn("worker-low", text)
 
-    def test_memory_install_profile_still_refuses_with_env_unset_or_off(self):
+    def test_memory_install_profile_installs_only_the_pointer_hook(self):
         (self.data / "vault.config.json").write_text('{"profile": "memory"}', encoding="utf-8")
         for extra in ({}, {"VAULT_ORCH": "off"}):
             hooks = self.tmp / "h.json"
+            agents = self.tmp / "a"
+            hooks.unlink(missing_ok=True)
             res = self.graph(self.env(extra), "codex-hooks", "--install", "--hooks", str(hooks),
-                             "--agents-dir", str(self.tmp / "a"))
-            self.assertNotEqual(res.returncode, 0)
-            self.assertIn("memory profile", res.stderr + res.stdout)
-            self.assertFalse(hooks.exists())
+                             "--agents-dir", str(agents))
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            text = hooks.read_text(encoding="utf-8")
+            self.assertIn("orchestration-context.py", text)
+            for name in ("context-warn.py", "agent-guard.py", "delegation-warn.py",
+                         "subagent-log.py", "git-guard.py"):
+                self.assertNotIn(name, text)
+            self.assertFalse(agents.exists(), "memory profile must not install workers")
+            first = hooks.read_bytes()
+            self.graph(self.env(extra), "codex-hooks", "--install", "--hooks", str(hooks),
+                       "--agents-dir", str(agents))
+            self.assertEqual(hooks.read_bytes(), first)
+
+    def test_memory_install_profile_still_refuses_agents_only(self):
+        (self.data / "vault.config.json").write_text('{"profile": "memory"}', encoding="utf-8")
+        res = self.graph(self.env(), "codex-hooks", "--install", "--agents-only",
+                         "--hooks", str(self.tmp / "h.json"), "--agents-dir", str(self.tmp / "a"))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("memory profile", res.stderr + res.stdout)
+        self.assertFalse((self.tmp / "a").exists())
+
+    def test_memory_hook_entry_equals_the_full_one(self):
+        """Same entry (script, event, matcher, command) in both profiles, so a full install
+        needs no /hooks re-approval and a later full install changes nothing."""
+        entries = {}
+        for profile in ("memory", "full"):
+            (self.data / "vault.config.json").write_text(
+                json.dumps({"profile": profile}), encoding="utf-8")
+            hooks = self.tmp / f"{profile}.json"
+            res = self.graph(self.env(), "codex-hooks", "--install", "--hooks", str(hooks),
+                             "--agents-dir", str(self.tmp / f"a-{profile}"))
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            entries[profile] = [e for e in json.loads(hooks.read_text(encoding="utf-8"))
+                                ["hooks"]["SessionStart"]]
+        self.assertEqual(entries["memory"], entries["full"])
 
     def test_full_install_profile_installs_even_when_env_is_off(self):
         """The install path reads the INSTALLED profile only."""
