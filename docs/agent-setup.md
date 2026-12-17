@@ -122,10 +122,13 @@ python "<projects folder>/vault-engine/tools/graph.py" init "<projects folder>/v
 **Install profile.** Ask the user whether they want only the memory (notes, `context`,
 `reinforce`, the commit guard: no worker agents, no delegation rules) or the full install
 (memory plus the orchestration layer: worker agents, the `codex-worker` skill, delegation
-rules and their hooks). Full is the default. For memory only, add `--profile memory` to the
-`init` command above; `setup` and `claude-hooks --install` then install only what that
-profile needs. The profile is saved as `"profile"` in `vault.config.json` and can be
-switched later; see `--profile` under "Setup" and "Switching to memory" in `docs/commands.md`.
+rules and their hooks). Memory is the default: `init` without `--profile` on a new data
+folder installs it. For the full install, add `--profile full` to the `init` command above;
+`setup` and `claude-hooks --install` then install what that profile needs. The profile is
+saved as `"profile"` in `vault.config.json` and can be switched later (memory to full:
+re-run `init <data> --profile full`, then `setup` and `claude-hooks --install`; see
+`--profile` under "Setup" and "Switching to memory" in `docs/commands.md`). An existing
+vault keeps its profile.
 
 ---
 

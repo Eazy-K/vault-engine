@@ -61,7 +61,7 @@ class TestLegacyRulesOverride(DoctorBase):
         (self.home / ".claude").mkdir()
         (self.home / ".codex").mkdir()
         self.data = self.tmp / "data"
-        self.init(self.data)
+        self.init(self.data, profile="full")
         self.override = self.data / "config" / "codex" / "developer-instructions.md"
 
     def write_override(self, text):
@@ -130,7 +130,7 @@ class TestShadowedNotes(DoctorBase):
         super().setUp()
         (self.home / ".claude").mkdir()
         self.data = self.tmp / "data"
-        self.init(self.data)
+        self.init(self.data, profile="full")
 
     def infos(self, needle="own copy"):
         return lines_with(self.doctor(self.data), "INFO", needle)
@@ -182,7 +182,7 @@ class TestEditedWorkerFiles(DoctorBase):
         for src in (graph.ENGINE / "tools" / "claude-agents").glob("*.md"):
             shutil.copy2(src, self.agents / src.name)
         self.data = self.tmp / "data"
-        self.init(self.data)
+        self.init(self.data, profile="full")
         self.target = self.agents / "worker-low.md"
 
     def make_stale(self):

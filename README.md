@@ -12,7 +12,7 @@ Want only the memory, without worker agents? Needs Python 3.10+ (3.11+ only for 
 
 ```
 git clone https://github.com/Eazy-K/vault-engine vault-engine
-python vault-engine/tools/graph.py init <data-folder> --profile memory --demo --yes
+python vault-engine/tools/graph.py init <data-folder> --demo --yes
 ```
 
 Your first result needs nothing else. Point `VAULT_DATA` at the data folder for this terminal only (bash: `export VAULT_DATA=<data-folder>`, PowerShell: `$env:VAULT_DATA = "<data-folder>"`) and run a sample query:
@@ -44,6 +44,8 @@ The onboarding questions (`graph.py onboard`) are optional for the demo; `doctor
 You need an AI coding agent installed and logged in. Paste this to it:
 
 > Install vault-engine for me: read docs/agent-setup.md in https://github.com/Eazy-K/vault-engine and follow it step by step, asking me before each change.
+
+Memory is the default. The orchestration layer (worker agents, delegation rules, hooks) is an optional second step: the agent asks you, and adds `--profile full` to `init` if you say yes. You can also turn it on later with `python vault-engine/tools/graph.py init <data-folder> --profile full --yes`, then `setup` and `claude-hooks --install`.
 
 The agent checks what is on your computer and asks before installing anything or creating any account. It creates two folders (the engine and your notes), can set up a *private* GitHub backup of your notes, and asks a few short questions about how you like to work: language, level of detail, and when it should double-check with you. It explains each step first. You only answer yes or no.
 

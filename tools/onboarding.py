@@ -316,6 +316,12 @@ def cmd_init(args: argparse.Namespace) -> None:
     if not getattr(args, "profile", None):
         g.warn_invalid_profile(target, "init")  # --profile rewrites the value below
     old_profile = g.read_install_profile(target)
+    # A new vault (no vault.config.json and no AGENTS.md yet) installs the memory profile
+    # unless --profile says otherwise; an existing vault keeps what it has.
+    is_new = not config_path.is_file() and not (target / "AGENTS.md").is_file()
+    defaulted_to_memory = not getattr(args, "profile", None) and is_new
+    if defaulted_to_memory:
+        args.profile = "memory"
     profile = getattr(args, "profile", None) or old_profile
     target.mkdir(parents=True, exist_ok=True)
     copied, skipped = _copy_templates(target, profile)
@@ -442,6 +448,11 @@ def cmd_init(args: argparse.Namespace) -> None:
     if profile == "memory":
         print("     (profile memory: no worker agents, delegation rules or style hooks; "
               f"`python \"{graph_py}\" claude-hooks --install` adds the memory hooks)")
+        print("     The orchestration layer (worker agents, delegation rules, hooks) is not "
+              "installed. To turn it on later:")
+        print(f"       python \"{graph_py}\" init \"{target}\" --profile full --yes")
+        print("       then run setup and claude-hooks --install again, and replace AGENTS.md "
+              "with `update --apply-agents`.")
     print("  2. fill in your profile with a few questions:")
     print(f"     agent: python \"{graph_py}\" onboard --questions, ask the user, then")
     print(f"            python \"{graph_py}\" onboard --answers <answers.json> --data \"{target}\"")
@@ -1575,7 +1586,8 @@ def cmd_doctor(args: argparse.Namespace) -> None:
                       f"(or run {_graph_cmd('init <data> --profile memory|full')})")
     if memory_only:
         check("INFO", "install profile: memory (worker agents, models, Codex hooks and "
-                      "orchestration hooks are intentionally not installed)")
+                      "orchestration hooks are intentionally not installed; to enable: "
+                      f"{_graph_cmd('init <data> --profile full')})")
     for claude_dir, source in claude_dirs.sources(data):
         settings = claude_dir / "settings.json"
         check("OK", f"Claude config dir: {claude_dir} ({source})")
@@ -2109,7 +2121,8 @@ def register(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--yes", action="store_true", help="never prompt, use defaults")
     p.add_argument("--profile", choices=g.INSTALL_PROFILES,
                    help="memory: graph, context, reinforce and notes only (no worker agents, "
-                        "delegation rules or style hooks); full (default): everything")
+                        "delegation rules or style hooks); full: everything. Default for a new "
+                        "data folder: memory. An existing vault keeps its profile")
     p.add_argument("--demo", action="store_true",
                    help="also copy the engine's examples/demo-vault/ notes into the data repo")
     p.add_argument("--force", action="store_true",
