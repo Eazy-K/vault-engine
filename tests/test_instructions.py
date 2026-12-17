@@ -132,7 +132,7 @@ class FreshVault(unittest.TestCase):
                     "VAULT_OLLAMA_URL": "http://127.0.0.1:9",
                     "PYTHONIOENCODING": "utf-8"})
         cls.env = env
-        result = cls.graph(["init", str(cls.data), "--yes"])
+        result = cls.graph(["init", str(cls.data), "--yes", "--profile", "full"])
         if result.returncode != 0:
             raise RuntimeError(f"init failed: {result.stdout}\n{result.stderr}")
 

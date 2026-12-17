@@ -246,7 +246,7 @@ class TestContextOmitsOrchestration(unittest.TestCase):
                                   capture_output=True, text=True, env=e, timeout=300,
                                   cwd=str(tmp), encoding="utf-8", errors="replace")
 
-        init = run("init", str(data), "--yes", with_data=False)
+        init = run("init", str(data), "--yes", "--profile", "full", with_data=False)
         self.assertEqual(init.returncode, 0, init.stderr)
         on = run("context", "--no-log", "delegate work to worker subagents")
         off = run("context", "--no-log", "delegate work to worker subagents", orch="off")
