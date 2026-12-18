@@ -1239,6 +1239,36 @@ def _uncommitted_checks(data: Path) -> list[tuple[str, str]]:
     return found
 
 
+def _branch_checks(data: Path) -> list[tuple[str, str]]:
+    """WARN when the data repo's main checkout is not on its default branch: engine
+    commits are skipped there (`commit_own_files`). Says whether the branch is already
+    merged (no commits outside origin/<default>), in which case switching back is safe."""
+    state = g.checkout_branch_state(data)
+    if state is None:
+        return []
+    current, default = state
+    if current == default:
+        return []
+    warning = g.branch_warning(data) or ""
+    where = f"branch '{current}'" if current else "a detached HEAD"
+    if _local_ref_exists(data, f"refs/remotes/origin/{default}"):
+        try:
+            out = subprocess.run(["git", "rev-list", "--count", f"origin/{default}..HEAD"],
+                                 cwd=data, capture_output=True, text=True, encoding="utf-8")
+        except OSError:
+            out = None
+        if out is not None and out.returncode == 0 and out.stdout.strip() == "0":
+            warning += (f". {where.capitalize()} is already merged into origin/{default} "
+                        f"(no commits outside it): switch back, nothing is lost")
+        elif out is not None and out.returncode == 0:
+            warning += (f". {where.capitalize()} is NOT merged into origin/{default} "
+                        f"({out.stdout.strip()} commit(s) outside it): merge or push it first, "
+                        f"or keep working there on purpose")
+    else:
+        warning += f". Cannot tell whether it is merged: no origin/{default} here"
+    return [("WARN", warning)]
+
+
 def _gitignore_checks(data: Path) -> list[tuple[str, str]]:
     """Template .gitignore lines the vault lacks, and files git tracks although
     .gitignore now ignores them (a later ignore rule never untracks a file)."""
@@ -1847,6 +1877,8 @@ def cmd_doctor(args: argparse.Namespace) -> None:
             check(ci_status, msg)
         for git_status, msg in _uncommitted_checks(data):
             check(git_status, msg)
+        for branch_status, msg in _branch_checks(data):
+            check(branch_status, msg)
         for ignore_status, msg in _gitignore_checks(data):
             check(ignore_status, msg)
 

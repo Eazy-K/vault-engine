@@ -327,7 +327,7 @@ class TestContext(_Vault):
 
     def test_no_notes_warning_mentions_machine_map(self):
         out = self.context(project="demo")
-        self.assertIn("project demo has no notes", out)
+        self.assertIn("ACTION REQUIRED: demo has no vault notes", out)
         self.assertIn("projects --ask", out)
         self.assertIn("machine --map <folder>=demo", out)
 
@@ -476,7 +476,7 @@ class TestDoctorMap(unittest.TestCase):
         self.assertIn("project ghost has no notes under projects/ghost/", out)
         self.assertIn("machine --unmap group/gone", out)
         self.assertNotIn("entry group/app in .graph/machine.json: folder not found", out)
-        self.assertNotIn("project demo has no notes", out)
+        self.assertNotIn("ACTION REQUIRED: demo has no vault notes", out)
 
 
 if __name__ == "__main__":

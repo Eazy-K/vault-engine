@@ -351,7 +351,7 @@ class TestProjectSeedingAndHint(unittest.TestCase):
 
     def test_no_notes_prints_hint(self):
         output = self._run_context()
-        self.assertIn("project example-project has no notes", output)
+        self.assertIn("ACTION REQUIRED: example-project has no vault notes", output)
         self.assertIn("projects --ask", output)
         self.assertIn("projects --skip example-project", output)
         self.assertIn("machine --map <folder>=example-project", output)
@@ -360,7 +360,7 @@ class TestProjectSeedingAndHint(unittest.TestCase):
         write(self.data / "projects" / "example-project" / "example-project-overview.md",
               note("Example Project Overview", "some project content", core=False))
         output = self._run_context()
-        self.assertNotIn("has no notes", output)
+        self.assertNotIn("has no vault notes", output)
         self.assertIn("projects/example-project/example-project-overview", output)
 
     def test_status_and_overview_load_before_larger_project_notes(self):
@@ -431,7 +431,7 @@ class TestProjectSeedingAndHint(unittest.TestCase):
 
     def test_no_project_flag_disables_detection(self):
         output = self._run_context(no_project=True)
-        self.assertNotIn("has no notes", output)
+        self.assertNotIn("has no vault notes", output)
 
     def test_reinforce_hint_has_quoted_absolute_graph_path(self):
         write(self.data / "standards" / "a.md", note("A", "hello", core=True))
