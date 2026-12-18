@@ -879,6 +879,66 @@ def _repo_busy(repo: Path) -> bool:
     return False
 
 
+def _read_ref_file(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def _ref_exists(git_dir: Path, ref: str) -> bool:
+    """A branch ref (refs/heads/x, refs/remotes/origin/x) exists, loose or packed. No git call."""
+    if (git_dir / ref).is_file():
+        return True
+    packed = _read_ref_file(git_dir / "packed-refs")
+    return any(line.split(" ", 1)[-1] == ref for line in packed.splitlines()
+               if line and line[0] not in "#^")
+
+
+def checkout_branch_state(repo: Path) -> tuple[str, str] | None:
+    """(current, default) of the data repo's main checkout, read from the `.git` folder
+    without running git (`context` must not spawn processes). `current` is the branch
+    name, or "" for a detached HEAD. None means: no guard applies. That is a data folder
+    that is not a git repo checkout, a linked worktree (`.git` is a file: a deliberate
+    branch checkout), an unborn HEAD, or no default branch can be told (no `origin/HEAD`
+    and no `main`). The default is `origin/HEAD` when the clone has it, else `main`."""
+    git_dir = repo / ".git"
+    if not git_dir.is_dir():
+        return None
+    head = _read_ref_file(git_dir / "HEAD")
+    if head.startswith("ref:"):
+        ref = head[4:].strip()
+        current = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+        if not _ref_exists(git_dir, ref):
+            return None  # no commits yet
+    elif re.fullmatch(r"[0-9a-f]{40,64}", head):
+        current = ""
+    else:
+        return None
+    origin_head = _read_ref_file(git_dir / "refs" / "remotes" / "origin" / "HEAD")
+    prefix = "ref: refs/remotes/origin/"
+    if origin_head.startswith(prefix) and origin_head[len(prefix):]:
+        default = origin_head[len(prefix):]
+    elif _ref_exists(git_dir, "refs/heads/main") or _ref_exists(git_dir, "refs/remotes/origin/main"):
+        default = "main"
+    else:
+        return None
+    return current, default
+
+
+def branch_warning(repo: Path) -> str | None:
+    """One warning line when the data repo's main checkout is not on its default branch
+    (names both branches and the fix), else None. Reads files only."""
+    state = checkout_branch_state(repo)
+    if state is None or state[0] == state[1]:
+        return None
+    current, default = state
+    where = f"branch '{current}'" if current else "a detached HEAD"
+    return (f"the data repo is on {where}, not on its default branch '{default}': engine "
+            f"commits would land there. Switch back: git -C \"{repo}\" switch {default} "
+            f"&& git -C \"{repo}\" pull")
+
+
 def commit_own_files(repo: Path, files: list[str], message: str) -> tuple[str, str]:
     """Commit exactly `files` (paths relative to `repo`) with `git commit --only`,
     so whatever else is staged stays staged and out of the commit. The commit
@@ -887,8 +947,10 @@ def commit_own_files(repo: Path, files: list[str], message: str) -> tuple[str, s
     Returns (status, detail):
       - ("committed", message);
       - ("unchanged", "") -- those files have nothing to commit;
-      - ("skipped", reason) -- not a git repo, no commits yet, or a merge/rebase
-        in progress; the files stay as written;
+      - ("skipped", reason) -- not a git repo, no commits yet, a merge/rebase in
+        progress, or the main checkout is not on its default branch (a linked
+        worktree is exempt); the files stay as written and the next command that
+        commits them finds them still changed;
       - ("failed", git's error) -- the files stay as written."""
     try:
         if _git_in(repo, "rev-parse", "--git-dir").returncode != 0:
@@ -902,6 +964,9 @@ def commit_own_files(repo: Path, files: list[str], message: str) -> tuple[str, s
         return "unchanged", ""
     if _repo_busy(repo):
         return "skipped", "a merge or rebase is in progress in the data repo"
+    warning = branch_warning(repo)
+    if warning:
+        return "skipped", warning
     staged_before = set(_git_in(repo, "diff", "--cached", "--name-only", "--", *changed)
                         .stdout.splitlines())
     add = _git_in(repo, "add", "--", *changed)
@@ -938,6 +1003,9 @@ def report_commit(repo: Path, files: list[str], outcome: tuple[str, str],
     status, detail = outcome
     if status == "committed":
         print(f"{indent}committed in the data repo: {detail}")
+    elif status == "skipped" and "its default branch" in detail:
+        print(f"{indent}WARNING: not committed: {detail}. The files stay written; the next "
+              f"command commits them once the checkout is back on that branch.")
     elif "no commits yet" in detail:
         print(f"{indent}not committed ({detail}); make the first commit with everything: "
               f"git -C \"{repo}\" add -A && git -C \"{repo}\" commit -m \"chore: initialize vault\"")
@@ -2268,30 +2336,38 @@ def cmd_query(args, content: bool) -> None:
         print(json.dumps(results, indent=2, ensure_ascii=False))
         return
     pre: list[str] = []
+    action: list[str] = []  # plain lines printed last, next to the `reinforce` hint (warning first)
     if content:
         pre.append(retrieval_header())
         discovery = sys.modules.get("discovery")
+        graph_cmd = f'python "{Path(__file__).resolve()}"'
         if project:
             skipped = discovery is not None and project in discovery.skip_list(paths)
             if not project_seeds and not skipped:
-                pre.append(f"<!-- project {project} has no notes: run python "
-                      f"\"{Path(__file__).resolve()}\" projects --ask and ask the user "
-                      f"whether to add it (`projects --skip {project}` stops this reminder); "
-                      f"if this folder belongs to another project, map it with "
-                      f"`machine --map <folder>={project}` -->")
+                action.append(f"ACTION REQUIRED: {project} has no vault notes. Ask the user "
+                              f"whether to add it: {graph_cmd} projects --ask (to stop: "
+                              f"{graph_cmd} projects --skip {project}; if this folder belongs "
+                              f"to another project, map it with `machine --map <folder>={project}`)")
         elif discovery is not None:
             # Cache-only: `context` must never scan or shell out to git on every prompt.
             skip = set(discovery.skip_list(paths))
             missing = [p["name"] for p in discovery.cached_only(paths)
                       if p["name"] not in skip and not has_project_notes(paths, p["name"])]
             if missing:
-                pre.append(f"<!-- {len(missing)} discovered projects have no vault notes "
-                      f"({', '.join(missing)}): run python \"{Path(__file__).resolve()}\" "
-                      f"projects --ask and ask the user which to add -->")
+                action.append(f"ACTION REQUIRED: {len(missing)} discovered projects have no vault "
+                              f"notes ({', '.join(missing)}). Ask the user which to add: "
+                              f"{graph_cmd} projects --ask (to stop: {graph_cmd} projects "
+                              f"--skip <project>)")
+        # Reads .git/HEAD only: `context` never spawns git.
+        branch_warn = branch_warning(paths.data)
+        if branch_warn:
+            action.insert(0, f"WARNING: {branch_warn}")
     if not results:
         for line in pre:
             print(line)
         print("No notes above threshold.")
+        for line in action:
+            print(line)
         return
     if not content:
         for r in results:
@@ -2374,6 +2450,7 @@ def cmd_query(args, content: bool) -> None:
               f"did, append nothing; optionally add --outcome ok|partial|fail, and --rework "
               f"if the work needed a redo): python \"{Path(__file__).resolve()}\" reinforce "
               f"--task {task} -->")
+    post.extend(action)  # last, so a `tail` of the output still shows it
     # The task notes also have to fit what the output cap leaves after the core and
     # entry notes and the fixed lines; otherwise the budget picks notes that the cap
     # then drops whole, and only core and entry notes reach the agent. So a task note
