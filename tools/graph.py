@@ -2336,7 +2336,7 @@ def cmd_query(args, content: bool) -> None:
         print(json.dumps(results, indent=2, ensure_ascii=False))
         return
     pre: list[str] = []
-    action: list[str] = []  # plain lines printed last, next to the `reinforce` hint (warning first)
+    action: list[str] = []  # plain lines printed just before the `reinforce` hint (warning first)
     if content:
         pre.append(retrieval_header())
         discovery = sys.modules.get("discovery")
@@ -2443,6 +2443,9 @@ def cmd_query(args, content: bool) -> None:
                       f"ask the user once, then run {update_all_command()} -->")
         except Exception:
             pass
+        # The warning and action lines go just before the hint: the hint stays the last line.
+        post.extend(action)
+        action = []
         # Absolute and quoted so the hint works when pasted from any cwd, not just this repo's.
         # The command ends the line and runs as shown, so an agent that copies it
         # literally when no note helped still closes the task.
@@ -2450,7 +2453,7 @@ def cmd_query(args, content: bool) -> None:
               f"did, append nothing; optionally add --outcome ok|partial|fail, and --rework "
               f"if the work needed a redo): python \"{Path(__file__).resolve()}\" reinforce "
               f"--task {task} -->")
-    post.extend(action)  # last, so a `tail` of the output still shows it
+    post.extend(action)  # only with --no-log (no hint): the action lines end the output
     # The task notes also have to fit what the output cap leaves after the core and
     # entry notes and the fixed lines; otherwise the budget picks notes that the cap
     # then drops whole, and only core and entry notes reach the agent. So a task note

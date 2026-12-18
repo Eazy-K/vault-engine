@@ -3,7 +3,7 @@
 - `commit_own_files` skips (files stay written) when the data repo's main checkout is
   not on its default branch; `context` warns without spawning git; `doctor` says
   whether the branch is merged.
-- `context` ends with a plain ACTION REQUIRED line for projects without notes.
+- `context` prints a plain ACTION REQUIRED line just before the reinforce hint for projects without notes.
 - `stats` closure ratio honors --since/--until.
 
 Temp folders and temp git repos only.
@@ -244,30 +244,44 @@ class TestActionLine(unittest.TestCase):
             graph.cmd_query(args, content=True)
         return out.getvalue()
 
-    def test_single_project_line_is_last_plain_and_skippable(self):
-        out = self.context(self.project_dir)
+    def action_line(self, out):
         lines = out.rstrip("\n").splitlines()
+        self.assertTrue(lines[-1].startswith("<!-- when done"), lines[-1])
+        return lines[-2]
+
+    def test_single_project_line_precedes_hint_plain_and_skippable(self):
+        out = self.context(self.project_dir)
+        lines = [None, self.action_line(out)]
         self.assertTrue(lines[-1].startswith("ACTION REQUIRED: example-project has no vault notes."))
         self.assertIn(f'python "{GRAPH_PATH}" projects --ask', lines[-1])
         self.assertIn("projects --skip example-project", lines[-1])
         self.assertFalse(lines[-1].startswith("<!--"))
-        self.assertLess(out.index("reinforce"), out.index("ACTION REQUIRED"))
+        self.assertGreater(out.index("reinforce"), out.index("ACTION REQUIRED"))
         self.discovery.set_skip_list(self.paths, ["example-project"])
         self.assertNotIn("ACTION REQUIRED", self.context(self.project_dir))
 
-    def test_parent_folder_line_is_last_plain_and_skippable(self):
+    def test_parent_folder_line_precedes_hint_plain_and_skippable(self):
         other = self.tmp / "dev" / "other-project"
         other.mkdir()
         make_repo(other)
         self.discovery.load_cached(self.paths, refresh=True)
         out = self.context(self.tmp)
-        lines = out.rstrip("\n").splitlines()
+        lines = [None, self.action_line(out)]
         self.assertTrue(lines[-1].startswith("ACTION REQUIRED: 1 discovered projects have no "
                                              "vault notes (other-project)."))
         self.assertIn("projects --ask", lines[-1])
-        self.assertLess(out.index("reinforce"), out.index("ACTION REQUIRED"))
+        self.assertGreater(out.index("reinforce"), out.index("ACTION REQUIRED"))
         self.discovery.set_skip_list(self.paths, ["other-project"])
         self.assertNotIn("ACTION REQUIRED", self.context(self.tmp))
+
+    def test_hint_is_last_line_with_warning_and_action_line(self):
+        make_repo(self.data)
+        git(["checkout", "-q", "-b", "feature/old"], self.data)
+        out = self.context(self.project_dir)
+        lines = out.rstrip("\n").splitlines()
+        self.assertTrue(lines[-1].startswith("<!-- when done"), lines[-1])
+        self.assertTrue(lines[-2].startswith("ACTION REQUIRED"), lines[-2])
+        self.assertTrue(lines[-3].startswith("WARNING: the data repo is on branch"), lines[-3])
 
     def test_line_survives_when_no_notes_match(self):
         (self.data / "standards" / "a.md").unlink()
