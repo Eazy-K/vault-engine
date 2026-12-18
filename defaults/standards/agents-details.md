@@ -25,7 +25,7 @@ If a `profile/` note still contains `<!-- vault:skeleton -->`, run onboarding be
 5. Delete the temp file and continue with the normal task flow.
 
 ## Project selection procedure
-If `context`'s output includes a comment about discovered projects without vault notes (for the
+If `context`'s output ends with an `ACTION REQUIRED` line about projects without vault notes (for the
 current project, or for others found elsewhere), run `python "$VAULT_ENGINE/tools/graph.py"
 projects --ask` first: it only reports candidates and instructions, it never writes notes itself.
 1. Ask the user which of the listed projects should get vault notes, and whether there is a

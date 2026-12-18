@@ -283,7 +283,7 @@ class TestContextProjectHints(unittest.TestCase):
     def test_skipped_cwd_project_prints_nothing(self):
         discovery.set_skip_list(self.paths, ["example-project"])
         out = self._context(self.project_dir)
-        self.assertNotIn("has no notes", out)
+        self.assertNotIn("has no vault notes", out)
 
     def test_unskipped_cwd_project_points_at_ask(self):
         out = self._context(self.project_dir)
@@ -302,7 +302,7 @@ class TestContextProjectHints(unittest.TestCase):
 
     def test_outside_any_project_prints_nothing_without_a_cache(self):
         out = self._context(self.tmp)
-        self.assertNotIn("discovered projects", out)
+        self.assertNotIn("ACTION REQUIRED", out)
 
     def test_outside_any_project_skips_a_skipped_one(self):
         other = self.dev / "other-project"
@@ -311,7 +311,7 @@ class TestContextProjectHints(unittest.TestCase):
         discovery.load_cached(self.paths, refresh=True)
         discovery.set_skip_list(self.paths, ["other-project"])
         out = self._context(self.tmp)
-        self.assertNotIn("discovered projects", out)
+        self.assertNotIn("ACTION REQUIRED", out)
 
 
 class TestSetupProjectsSection(unittest.TestCase):

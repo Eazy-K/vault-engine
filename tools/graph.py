@@ -2870,9 +2870,13 @@ def cmd_stats(args) -> None:
     events = read_usage(default_paths())
     contexts = [e for e in events if e.get("event") == "context"]
     reinforces = [e for e in events if e.get("event") == "reinforce"]
+    # The closure block honors --since/--until: it counts the context calls inside the
+    # window; a call is closed when its task has a reinforce event at any time (a
+    # reinforce after the window still closes it). The blocks below use all events.
     closed = {e["task"] for e in reinforces if e.get("task")}
-    done = sum(1 for c in contexts if c.get("task") in closed)
-    rate = f"{done / len(contexts):.0%}" if contexts else "-"
+    window = [c for c in contexts if _in_range(c, getattr(args, "since", None), getattr(args, "until", None))]
+    done = sum(1 for c in window if c.get("task") in closed)
+    rate = f"{done / len(window):.0%}" if window else "-"
     transcripts = None
     if not getattr(args, "no_transcripts", False):
         import usage_metrics
@@ -2890,7 +2894,7 @@ def cmd_stats(args) -> None:
     if getattr(args, "json", False):
         used_json = Counter(n for e in reinforces for n in e.get("notes", []))
         retrieved_json = Counter(n for c in contexts for n in c.get("notes", []))
-        print(json.dumps({"context_calls": len(contexts), "closed_by_reinforce": done,
+        print(json.dumps({"context_calls": len(window), "closed_by_reinforce": done,
                           "retrieved": dict(retrieved_json), "used": dict(used_json),
                           "subagent_budgets": subagent_budget_stats(events),
                           "queue_runs": queue_run_stats(events),
@@ -2898,11 +2902,11 @@ def cmd_stats(args) -> None:
                           "transcripts": transcripts,
                           "missed_notes": missed}, indent=2))
         return
-    print(f"context calls:       {len(contexts)}")
+    print(f"context calls:       {len(window)}")
     print(f"closed by reinforce: {done} ({rate})")
     # Per agent: tools without hooks (e.g. Codex) must comply from instructions alone.
-    for agent in sorted({c.get("agent", "unknown") for c in contexts}):
-        mine = [c for c in contexts if c.get("agent", "unknown") == agent]
+    for agent in sorted({c.get("agent", "unknown") for c in window}):
+        mine = [c for c in window if c.get("agent", "unknown") == agent]
         ok = sum(1 for c in mine if c.get("task") in closed)
         print(f"  {agent:<18} {ok}/{len(mine)} ({ok / len(mine):.0%})")
     modes = [c["retrieval"] for c in contexts if "retrieval" in c]  # old events lack it
@@ -3357,11 +3361,13 @@ def main() -> None:
                         "$CLAUDE_CONFIG_DIR or ~/.claude)")
     p.add_argument("--codex-dir", default=str(Path("~/.codex/sessions").expanduser()),
                    help="Codex rollout sessions root, experimental (default: ~/.codex/sessions)")
-    p.add_argument("--since", help="only count calls on/after this date (YYYY-MM-DD)")
+    p.add_argument("--since", help="only count events on/after this date (YYYY-MM-DD): the context "
+                   "calls / closed by reinforce lines, --retrieval and --tokens")
     p.add_argument("--retrieval", action="store_true",
                    help="retrieval health from usage.log (precision/coverage proxies, "
                         "fallbacks, show pulls); honors --since/--until")
-    p.add_argument("--until", help="with --retrieval: only events on/before this date (YYYY-MM-DD)")
+    p.add_argument("--until", help="only events on/before this date (YYYY-MM-DD): the context "
+                   "calls / closed by reinforce lines and --retrieval (not --tokens)")
     p.add_argument("--top", type=int, default=5, help="how many top sessions to list")
     p.add_argument("--session", metavar="ID|current",
                    help="with --tokens: report one Claude/Codex session ('current' = from "
