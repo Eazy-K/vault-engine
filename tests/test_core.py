@@ -300,24 +300,42 @@ class TestUsageCodexMode(unittest.TestCase):
                 self.assertNotIn("codex_mode", self._logged(env))
 
 
-class TestLastReinforcePerTask(unittest.TestCase):
-    def test_helper_keeps_the_last_record_per_task_and_all_taskless(self):
+class TestMergedReinforcePerTask(unittest.TestCase):
+    CTX = {"event": "context", "task": "a", "notes": ["x", "y"], "core": [], "omitted": []}
+
+    def test_helper_merges_per_task_and_keeps_all_taskless(self):
         events = [{"event": "reinforce", "task": "a", "notes": ["x", "y"]},
                   {"event": "context", "task": "a"},
                   {"event": "reinforce", "task": "b", "notes": []},
-                  {"event": "reinforce", "task": "a", "notes": ["x", "y"], "outcome": "ok"},
+                  {"event": "reinforce", "task": "a", "notes": ["y", "z"], "outcome": "ok"},
                   {"event": "reinforce", "task": None, "notes": []},
                   {"event": "reinforce", "notes": ["z"]}]
-        got = graph.last_reinforces(events)
+        got = graph.merged_reinforces(events)
         self.assertEqual([(e.get("task"), e.get("outcome")) for e in got],
                          [("b", None), ("a", "ok"), (None, None), (None, None)])
+        self.assertEqual(got[1]["notes"], ["x", "y", "z"])
+
+    def test_outcome_comes_from_the_last_record_and_earlier_one_survives(self):
+        last_wins = graph.merged_reinforces([
+            {"event": "reinforce", "task": "a", "notes": ["x"], "outcome": "ok"},
+            {"event": "reinforce", "task": "a", "notes": ["x"], "outcome": "fail", "ts": "2"}])
+        self.assertEqual((last_wins[0]["outcome"], last_wins[0]["ts"]), ("fail", "2"))
+        kept = graph.merged_reinforces([
+            {"event": "reinforce", "task": "a", "notes": ["x"], "outcome": "partial", "rework": True},
+            {"event": "reinforce", "task": "a", "notes": ["y"]}])
+        self.assertEqual((kept[0]["outcome"], kept[0]["rework"], kept[0]["notes"]),
+                         ("partial", True, ["x", "y"]))
+
+    def test_inputs_are_not_mutated(self):
+        events = [{"event": "reinforce", "task": "a", "notes": ["x"]},
+                  {"event": "reinforce", "task": "a", "notes": ["y"]}]
+        snapshot = json.loads(json.dumps(events))
+        graph.merged_reinforces(events)
+        self.assertEqual(events, snapshot)
 
     def test_stats_counts_a_rerun_once(self):
-        ctx = {"event": "context", "task": "a", "notes": ["x", "y"], "core": [], "omitted": [],
-               "agent": "codex"}
         first = {"event": "reinforce", "task": "a", "notes": ["x", "y"]}
-        rerun = dict(first, outcome="ok")
-        events = [ctx, first, rerun]
+        events = [self.CTX, first, dict(first, outcome="ok")]
         stats = graph.retrieval_stats(events)
         self.assertEqual(stats["closure"]["reinforces"], 1)
         self.assertEqual(stats["closure"]["closed"], 1)
@@ -325,11 +343,30 @@ class TestLastReinforcePerTask(unittest.TestCase):
         self.assertEqual(declared["total"], 2)
         self.assertEqual(declared["loaded"], 2)
 
-    def test_last_record_decides_the_notes_of_a_task(self):
-        ctx = {"event": "context", "task": "a", "notes": ["x", "y"], "core": [], "omitted": []}
-        events = [ctx, {"event": "reinforce", "task": "a", "notes": ["x"]},
+    def test_two_records_with_different_notes_count_their_union_once(self):
+        events = [self.CTX, {"event": "reinforce", "task": "a", "notes": ["x"]},
                   {"event": "reinforce", "task": "a", "notes": ["y"], "outcome": "fail"}]
-        self.assertEqual(graph.declared_breakdown(events)["total"], 1)
+        declared = graph.declared_breakdown(events)
+        self.assertEqual((declared["total"], declared["loaded"]), (2, 2))
+
+    def test_retrieval_stats_equal_the_union_result(self):
+        split = [self.CTX, {"event": "reinforce", "task": "a", "notes": ["x"]},
+                 {"event": "reinforce", "task": "a", "notes": ["y"], "outcome": "ok"}]
+        union = [self.CTX, {"event": "reinforce", "task": "a", "notes": ["x", "y"],
+                            "outcome": "ok"}]
+        self.assertEqual(graph.retrieval_stats(split), graph.retrieval_stats(union))
+        self.assertEqual(graph.retrieval_stats(split)["precision"]["micro"], 1.0)
+
+    def test_declared_breakdown_joins_at_the_last_record_and_filters_on_it(self):
+        ctx = {"event": "context", "task": "a", "notes": [], "core": [], "omitted": ["x", "y"]}
+        events = [ctx,
+                  {"event": "reinforce", "task": "a", "notes": ["x"], "ts": "2026-01-01T00:00:00"},
+                  {"event": "show", "task": "a", "note": "y"},
+                  {"event": "reinforce", "task": "a", "notes": ["y"], "ts": "2026-02-01T00:00:00"}]
+        both = graph.declared_breakdown(events)
+        self.assertEqual((both["opened"], both["no_open_record"]), (1, 1))
+        self.assertEqual(graph.declared_breakdown(events, since="2026-02-01")["total"], 2)
+        self.assertEqual(graph.declared_breakdown(events, until="2026-01-15")["total"], 0)
 
 
 class TestDetectProject(unittest.TestCase):

@@ -128,6 +128,36 @@ class TestCodexSubagentBan(unittest.TestCase):
         self.assertIs(outside["subagent"], True)
         self.assertEqual(sub["session"], "s")
 
+    def test_block_is_logged_even_when_the_mode_lookup_fails(self):
+        import contextlib
+        import importlib.util
+        import io
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("codex_git_guard_under_test", SCRIPT)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        real_load = guard._load
+
+        def failing_load(path, name):
+            if name == "orch_gate":
+                raise RuntimeError("orch_gate cannot be loaded")
+            return real_load(path, name)
+
+        payload = {"session_id": "s", "turn_id": "t", "transcript_path": None,
+                   "cwd": str(self.inside), "hook_event_name": "PreToolUse",
+                   "tool_name": "Bash", "tool_input": {"command": "git push --force origin main"}}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"VAULT_DATA": str(self.data)}), \
+                mock.patch.object(guard, "_load", failing_load), \
+                mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), \
+                contextlib.redirect_stdout(out):
+            guard.main()
+        self.assertEqual(json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"], "deny")
+        records = self._block_records()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["agent"], "codex")
+        self.assertNotIn("codex_mode", records[0])
+
     def test_block_record_marks_wrapped(self):
         self.assertEqual(self.decision("git push --force origin main", self.inside,
                                        env_extra={"VAULT_CODEX_DEPTH": "1"}), "deny")

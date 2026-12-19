@@ -81,9 +81,14 @@ def main() -> None:
         reason = shared.decide(command, agent) if command else None
         if reason:
             print(shared.deny_json(reason))
-            mode = _load(Path(__file__).resolve().parent.parent / "orch_gate.py", "orch_gate").codex_mode()
+            extra: dict = {}
+            try:  # the deny is already printed; a failed mode lookup must not lose the record
+                extra["codex_mode"] = _load(Path(__file__).resolve().parent.parent / "orch_gate.py",
+                                            "orch_gate").codex_mode()
+            except Exception:
+                pass
             shared.log_block("git_block", payload, agent="codex", reason=reason[:200],
-                             codex_mode=mode, subagent=subagent)
+                             subagent=subagent, **extra)
     except Exception:
         return
 

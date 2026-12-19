@@ -2636,13 +2636,44 @@ def _in_range(event: dict, since: str | None, until: str | None) -> bool:
     return not ((since and day < since) or (until and day > until))
 
 
-def last_reinforces(events: list) -> list[dict]:
-    """The `reinforce` events of a usage.log, with only the LAST one kept per task (a
-    Codex rerun that adds the outcome must not count twice, and its outcome wins).
-    Events without a task are all kept. Order is preserved."""
-    rein = [e for e in events if isinstance(e, dict) and e.get("event") == "reinforce"]
-    last = {e["task"]: i for i, e in enumerate(rein) if e.get("task")}
-    return [e for i, e in enumerate(rein) if not e.get("task") or last[e["task"]] == i]
+def _merged_reinforces(events: list) -> list[tuple[int, dict]]:
+    """(index of the task's LAST record in `events`, merged record) per logical reinforce,
+    ordered by that index. See merged_reinforces."""
+    recs = [(i, e) for i, e in enumerate(events)
+            if isinstance(e, dict) and e.get("event") == "reinforce"]
+    by_task: dict[str, list[tuple[int, dict]]] = {}
+    for i, e in recs:
+        if e.get("task"):
+            by_task.setdefault(e["task"], []).append((i, e))
+    out: list[tuple[int, dict]] = []
+    for i, e in recs:
+        task = e.get("task")
+        if not task:
+            out.append((i, dict(e)))
+            continue
+        group = by_task[task]
+        if group[-1][0] != i:
+            continue
+        merged = dict(e)
+        notes = [n for _, r in group for n in (r.get("notes") or [])]
+        merged["notes"] = list(dict.fromkeys(notes))
+        if not merged.get("outcome"):
+            earlier = [r["outcome"] for _, r in group if r.get("outcome")]
+            if earlier:
+                merged["outcome"] = earlier[-1]
+        if not merged.get("rework") and any(r.get("rework") for _, r in group):
+            merged["rework"] = True
+        out.append((i, merged))
+    return out
+
+
+def merged_reinforces(events: list) -> list[dict]:
+    """One logical `reinforce` per task from a usage.log (a Codex rerun that adds the
+    outcome must not count twice). Fields come from the task's LAST record; `notes` is
+    the order-preserving union over all its records; an outcome (or rework flag) recorded
+    earlier survives a later record that lacks it. Records without a task are all kept.
+    Returns new dicts, ordered by the position of the last record; inputs are not mutated."""
+    return [m for _, m in _merged_reinforces(events)]
 
 
 def retrieval_stats(events: list[dict], since: str | None = None,
@@ -2655,7 +2686,7 @@ def retrieval_stats(events: list[dict], since: str | None = None,
         if e.get("event") == "context" and e.get("task"):
             contexts.setdefault(e["task"], e)
     all_ctx = [e for e in events if e.get("event") == "context"]
-    reinforces = last_reinforces(events)
+    reinforces = merged_reinforces(events)
     reinforced: dict[str, set] = {}
     for e in reinforces:
         if e.get("task"):
@@ -2893,20 +2924,22 @@ def declared_breakdown(events: list[dict], since: str | None = None,
     reinforce in list order. Reinforces without a task or without a preceding context
     (also one whose context is outside the log) are `unjoined` and left out of the
     percentages. Carry-over from an earlier context call of the same task is not
-    separated: only the last one is consulted."""
+    separated: only the last one is consulted. A task with several reinforce records is
+    one logical reinforce: the union of their notes, evaluated once at its last record
+    (position and --since/--until date)."""
     counts = {key: 0 for key, _ in DECLARED_BUCKETS}
     unjoined = 0
+    merged_at = dict(_merged_reinforces(events))
     last_ctx: dict[str, int] = {}
-    keep = {id(e) for e in last_reinforces(events)}
     for i, e in enumerate(events):
         if not isinstance(e, dict):
             continue
         if e.get("event") == "context" and e.get("task"):
             last_ctx[e["task"]] = i
             continue
-        if e.get("event") != "reinforce" or id(e) not in keep or not _in_range(e, since, until):
+        if i not in merged_at or not _in_range(e, since, until):
             continue
-        notes = list(dict.fromkeys(e.get("notes") or []))
+        notes = merged_at[i]["notes"]
         task = e.get("task")
         ci = last_ctx.get(task) if task else None
         if ci is None:
@@ -2970,7 +3003,7 @@ def cmd_stats(args) -> None:
         return
     events = read_usage(default_paths())
     contexts = [e for e in events if e.get("event") == "context"]
-    reinforces = last_reinforces(events)
+    reinforces = merged_reinforces(events)
     # The closure block honors --since/--until: it counts the context calls inside the
     # window; a call is closed when its task has a reinforce event at any time (a
     # reinforce after the window still closes it). The blocks below use all events.
