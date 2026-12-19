@@ -38,6 +38,13 @@ from functools import lru_cache
 from itertools import combinations
 from pathlib import Path
 
+# Sibling feature modules are imported by bare name inside functions; make that work
+# however this file was loaded (script, import, or by file location). Appended, not
+# inserted, so nothing already importable is shadowed.
+_TOOLS_DIR = str(Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.append(_TOOLS_DIR)
+
 
 def _load_orch_gate():
     """tools/orch_gate.py (the shared orchestration switch), loaded by path so this

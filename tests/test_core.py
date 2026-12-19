@@ -60,6 +60,24 @@ def note(title: str, body: str = "", core: bool = False, extra: str = "") -> str
     return f"{fm}# {title}\n{body}\n"
 
 
+class TestSiblingModuleImport(unittest.TestCase):
+    def test_file_loaded_graph_can_import_siblings(self):
+        import subprocess
+        code = (
+            "import sys, importlib.util\n"
+            "p = sys.argv[1]\n"
+            "sys.path[:] = [x for x in sys.path if x and 'tools' not in x]\n"
+            "spec = importlib.util.spec_from_file_location('graph', p)\n"
+            "m = importlib.util.module_from_spec(spec)\n"
+            "sys.modules['graph'] = m\n"
+            "spec.loader.exec_module(m)\n"
+            "import missed_notes\n"
+        )
+        r = subprocess.run([sys.executable, "-c", code, str(GRAPH_PATH)],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 class TestDataDirResolution(unittest.TestCase):
     def test_vault_data_wins_over_vault_home(self):
         with mock.patch.dict("os.environ", {"VAULT_DATA": "/data/a", "VAULT_HOME": "/data/b"},
