@@ -24,7 +24,7 @@ class TestCodexContextWarn(unittest.TestCase):
         self.rollout = self.tmp / "rollout.jsonl"
         self.env = dict(os.environ)
         self.env["CODEX_CONTEXT_WARN_STATE_DIR"] = str(self.tmp / "state")
-        self.env.pop("VAULT_CODEX_DEPTH", None)
+        self.env["VAULT_CODEX_DEPTH"] = "1"  # wrapped: today's behaviour; direct tests below
 
     def _run(self, payload=None):
         payload = payload or {"session_id": "session-test",
@@ -97,16 +97,47 @@ class TestCodexContextWarn(unittest.TestCase):
         plain = self._run()  # no VAULT_DATA: nothing is logged
         self.assertEqual(self._log(), [])
         (self.tmp / "state").mkdir()  # so the second run sees the "already warned" state
-        out = self._logged_run()
+        out = self._logged_run(VAULT_CODEX_DEPTH="1")
         self.assertEqual(out.stdout, plain.stdout)
         (event,) = self._log()
         self.assertEqual((event["event"], event["agent"], event["session"], event["codex_mode"],
                           event["subagent"], event["context_tokens"], event["threshold"],
                           event["warned"]),
-                         ("context_warn", "codex", "session-test", "direct", False, 160000, 150000, True))
-        again = self._logged_run()  # inside the growth step: no warning, still logged
+                         ("context_warn", "codex", "session-test", "wrapped", False, 160000, 150000, True))
+        again = self._logged_run(VAULT_CODEX_DEPTH="1")  # inside the growth step: no warning, still logged
         self.assertNotIn("[context-warn]", again.stdout)
         self.assertIs(self._log()[-1]["warned"], False)
+
+    def test_direct_session_has_no_reminder_but_keeps_the_token_warning(self):
+        # no rollout: nothing to say, so nothing is printed (like the silent paths)
+        out = self._logged_run({"session_id": "session-test"})
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, ""))
+        self.assertEqual((self._log()[-1]["codex_mode"], self._log()[-1]["warned"]), ("direct", False))
+        # below the threshold: silent, record written
+        self._write_context(1000)
+        out = self._logged_run()
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, ""))
+        self.assertEqual((self._log()[-1]["codex_mode"], self._log()[-1]["context_tokens"],
+                          self._log()[-1]["warned"]), ("direct", 1000, False))
+        # above it: the token warning alone, without the orchestration reminder
+        self._write_context(160000)
+        (self.tmp / "state").mkdir(exist_ok=True)
+        out = self._logged_run()
+        body = json.loads(out.stdout)
+        context = body["hookSpecificOutput"]["additionalContext"]
+        self.assertTrue(context.startswith("[context-warn]"))
+        self.assertNotIn("Orchestration", context)
+        self.assertEqual(body["systemMessage"], context)
+        self.assertEqual((self._log()[-1]["codex_mode"], self._log()[-1]["warned"]), ("direct", True))
+        # inside the growth step: nothing to emit again, still logged
+        again = self._logged_run()
+        self.assertEqual(again.stdout.strip(), "")
+        self.assertIs(self._log()[-1]["warned"], False)
+
+    def test_wrapped_session_keeps_the_reminder(self):
+        out = self._logged_run({"session_id": "session-test"}, VAULT_CODEX_DEPTH="1")
+        context = json.loads(out.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Orchestration: delegate", context)
 
     def test_log_below_threshold_wrapped_and_unknown_context(self):
         self._write_context(1000)

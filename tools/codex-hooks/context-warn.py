@@ -29,8 +29,26 @@ ORCHESTRATION_REMINDER = (
 )
 
 
+def _direct_session() -> bool:
+    """True for a directly opened Codex session (a free agent: no delegation reminder).
+    Wrapped sessions (VAULT_CODEX_DEPTH >= 1) and any problem count as not direct."""
+    try:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "orch_gate.py")
+        spec = importlib.util.spec_from_file_location("orch_gate", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.codex_mode() == "direct"
+    except Exception:
+        return False
+
+
 def _emit(warning: str | None = None) -> None:
-    lines = [ORCHESTRATION_REMINDER]
+    direct = _direct_session()
+    if direct and not warning:
+        return  # nothing to say: print nothing, like the other silent paths
+    lines = [] if direct else [ORCHESTRATION_REMINDER]
     if warning:
         lines.append(warning)
     output = {"hookSpecificOutput": {

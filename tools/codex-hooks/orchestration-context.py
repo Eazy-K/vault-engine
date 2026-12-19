@@ -11,7 +11,9 @@ The rule used to be part of the static `developer_instructions` string in
 ~/.codex/config.toml, which Codex always reads. It lives in
 defaults/config/codex/orchestration-instructions.md now (a file at
 <VAULT_DATA>/config/codex/orchestration-instructions.md replaces it, like the other
-templates under config/); with VAULT_ORCH=off, or a data dir whose profile is
+templates under config/). A directly opened session (VAULT_CODEX_DEPTH unset, so not
+started by the codex-worker wrapper) is a free agent and gets
+defaults/config/codex/free-agent-instructions.md instead (same override rule); with VAULT_ORCH=off, or a data dir whose profile is
 memory, the rule is not printed, so a Codex session starts without it.
 
 Output shape is the documented Codex one (SessionStart,
@@ -32,6 +34,9 @@ from pathlib import Path
 
 ENGINE = Path(__file__).resolve().parent.parent.parent
 RULE_REL = "config/codex/orchestration-instructions.md"
+# a directly opened session (no VAULT_CODEX_DEPTH marker from the codex-worker wrapper)
+# is a free agent and gets this text instead of the orchestration rule
+FREE_RULE_REL = "config/codex/free-agent-instructions.md"
 # the line the static developer_instructions block used to carry in every folder
 POINTER_TEMPLATE = "Vault: read {data}/AGENTS.md first and follow it."
 
@@ -110,12 +115,12 @@ def _history_has_rule(raw, text: str) -> bool:
     return False
 
 
-def _rule_text(data) -> str:
+def _rule_text(data, rel: str = RULE_REL) -> str:
     """The data repo's copy if there is a non-blank one, else the engine default."""
     candidates = []
     if data:
-        candidates.append(Path(data) / RULE_REL)
-    candidates.append(ENGINE / "defaults" / RULE_REL)
+        candidates.append(Path(data) / rel)
+    candidates.append(ENGINE / "defaults" / rel)
     for path in candidates:
         try:
             text = path.read_text(encoding="utf-8-sig").replace("\r\n", "\n").strip("\n")
@@ -166,7 +171,12 @@ def main() -> None:
         if scope or active:
             pieces.append(_pointer_text(data))
         if active:
-            pieces.append(_rule_text(data))
+            direct = False
+            try:
+                direct = gate.codex_mode() == "direct"
+            except Exception:
+                pass  # unknown: keep today's orchestration rule
+            pieces.append(_rule_text(data, FREE_RULE_REL if direct else RULE_REL))
         pieces = [p for p in pieces if p]
     except Exception:
         return

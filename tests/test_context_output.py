@@ -72,6 +72,80 @@ class _Ctx(unittest.TestCase):
         return out.getvalue()
 
 
+class TestDirectCodexSkipsOrchestrationNotes(_Ctx):
+    """A directly opened Codex session (a free agent) gets no `layer: orchestration` notes in
+    the `context` load list; the graph itself is untouched, so show/reinforce still see them."""
+    AGENTS = {
+        "claude": {"CLAUDECODE": "1"},
+        "unknown": {},
+        "codex-wrapped": {"CODEX_THREAD_ID": "th", "VAULT_CODEX_DEPTH": "1"},
+        "codex-direct": {"CODEX_THREAD_ID": "th"},
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.note("topic/plain", "Plain note about deploys.")
+        for nid, core in (("standards/orchestration", True), ("standards/orchestration-details", False)):
+            path = self.data / f"{nid}.md"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"---\nlayer: orchestration\n{'core: true' + chr(10) if core else ''}---\n"
+                            f"# {nid}\n\nDelegate deploys to workers.\n", encoding="utf-8")
+
+    def in_env(self, agent, fn):
+        base = {k: v for k, v in os.environ.items() if k not in (
+            "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID",
+            "VAULT_CODEX_DEPTH", "VAULT_ORCH")}
+        with mock.patch.dict(os.environ, {**base, **self.AGENTS[agent]}, clear=True):
+            return fn()
+
+    def context(self, agent, **kw):
+        return self.in_env(agent, lambda: self.run_context(text="deploys", seed=["topic/plain", "standards/orchestration-details"],
+                                                           core=True, **kw))
+
+    def test_only_direct_codex_loses_the_orchestration_layer_notes(self):
+        outs = {a: self.context(a) for a in self.AGENTS}
+        for agent in ("claude", "unknown", "codex-wrapped"):
+            self.assertIn("<!-- note: standards/orchestration |", outs[agent], agent)
+            self.assertIn("<!-- note: standards/orchestration-details |", outs[agent], agent)
+            self.assertEqual(outs[agent], outs["claude"], agent)  # byte-identical to Claude
+        direct = outs["codex-direct"]
+        self.assertNotIn("standards/orchestration", direct)
+        self.assertIn("<!-- note: topic/plain |", direct)
+
+    def test_log_records_what_was_loaded(self):
+        self.context("codex-direct", no_log=False)
+        self.context("codex-wrapped", no_log=False)
+        direct, wrapped = graph.read_usage(self.paths)[-2:]
+        self.assertNotIn("standards/orchestration", direct["core"] + direct["notes"])
+        self.assertNotIn("standards/orchestration", direct["omitted"])
+        self.assertIn("standards/orchestration", wrapped["core"])
+        self.assertIn("topic/plain", direct["notes"])
+
+    def test_show_and_reinforce_still_resolve_the_notes_in_direct_codex(self):
+        def show():
+            out = StringIO()
+            with mock.patch.object(graph, "default_paths", return_value=self.paths), \
+                 mock.patch("pathlib.Path.home", return_value=self.tmp / "home"), \
+                 redirect_stdout(out):
+                graph.cmd_show(Namespace(note="standards/orchestration", body=True, json=False))
+            return out.getvalue()
+
+        def reinforce():
+            out = StringIO()
+            with mock.patch.object(graph, "default_paths", return_value=self.paths), \
+                 mock.patch("pathlib.Path.home", return_value=self.tmp / "home"), \
+                 mock.patch.object(graph, "git_commit_learned", create=True), \
+                 redirect_stdout(out), redirect_stderr(StringIO()):
+                graph.cmd_reinforce(Namespace(notes=["standards/orchestration", "topic/plain"],
+                                              task="t9", rate=graph.LEARNING_RATE))
+            return out.getvalue()
+
+        self.assertIn("Delegate deploys", self.in_env("codex-direct", show))
+        self.assertNotIn("not counted", self.in_env("codex-direct", reinforce))
+        event = [e for e in graph.read_usage(self.paths) if e.get("event") == "reinforce"][-1]
+        self.assertEqual(sorted(event["notes"]), ["standards/orchestration", "topic/plain"])
+
+
 class TestRetrievalHeader(_Ctx):
     def setUp(self):
         super().setUp()

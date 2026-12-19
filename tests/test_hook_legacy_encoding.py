@@ -24,7 +24,8 @@ class TestLegacyStdoutEncoding(unittest.TestCase):
         env = dict(os.environ)
         for key in ("VAULT_DATA", "VAULT_HOME", "VAULT_AGENT_GUARD", "VAULT_CONTEXT_WARN"):
             env.pop(key, None)
-        env.update(PYTHONIOENCODING="cp1252", PYTHONUTF8="0",
+        # Wrapped Codex (VAULT_CODEX_DEPTH=1): a direct session emits no delegation message.
+        env.update(PYTHONIOENCODING="cp1252", PYTHONUTF8="0", VAULT_CODEX_DEPTH="1",
                    TMPDIR=str(self.tmp), TEMP=str(self.tmp), TMP=str(self.tmp),
                    CODEX_CONTEXT_WARN_STATE_DIR=str(self.tmp / "s1"),
                    CODEX_DELEGATION_WARN_STATE_DIR=str(self.tmp / "s2"))

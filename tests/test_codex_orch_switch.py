@@ -24,10 +24,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS = REPO_ROOT / "tools"
 HOOKS = TOOLS / "codex-hooks"
 RULE_FILE = REPO_ROOT / "defaults" / "config" / "codex" / "orchestration-instructions.md"
+FREE_FILE = REPO_ROOT / "defaults" / "config" / "codex" / "free-agent-instructions.md"
+DIRECT = {"VAULT_CODEX_DEPTH": "0"}  # a directly opened session (no wrapper marker)
 STATIC_FILE = REPO_ROOT / "defaults" / "config" / "codex" / "developer-instructions.md"
 _STRIP = ("VAULT_DATA", "VAULT_HOME", "VAULT_ORCH", "CODEX_HOME", "VAULT_AGENT_GUARD",
           "VAULT_GIT_GUARD", "CODEX_CONTEXT_WARN_THRESHOLD", "CODEX_CONTEXT_WARN_STATE_DIR",
-          "CODEX_DELEGATION_WARN_STATE_DIR", "VAULT_DELEGATION_AB")
+          "CODEX_DELEGATION_WARN_STATE_DIR", "VAULT_DELEGATION_AB", "VAULT_CODEX_DEPTH")
 
 
 class Base(unittest.TestCase):
@@ -48,7 +50,10 @@ class Base(unittest.TestCase):
         env.update({"VAULT_DATA": str(self.data), "CODEX_HOME": str(self.codex),
                     "HOME": str(self.tmp), "USERPROFILE": str(self.tmp),
                     "CODEX_DELEGATION_WARN_STATE_DIR": str(self.tmp / "dw-state"),
-                    "CODEX_CONTEXT_WARN_STATE_DIR": str(self.tmp)})
+                    "CODEX_CONTEXT_WARN_STATE_DIR": str(self.tmp),
+                    # wrapped by default: these tests describe the orchestration behaviour;
+                    # pass DIRECT in `extra` for a directly opened session
+                    "VAULT_CODEX_DEPTH": "1"})
         env.update(extra or {})
         return env
 
@@ -57,6 +62,9 @@ class Base(unittest.TestCase):
 
     def rule(self) -> str:
         return RULE_FILE.read_text(encoding="utf-8").replace("\r\n", "\n").strip("\n")
+
+    def free_rule(self) -> str:
+        return FREE_FILE.read_text(encoding="utf-8").replace("\r\n", "\n").strip("\n")
 
     def run_hook(self, script: str, payload, env: dict) -> subprocess.CompletedProcess:
         proc = subprocess.run([sys.executable, "-I", str(HOOKS / script)],
@@ -230,6 +238,52 @@ class TestOrchestrationContextHook(Base):
         self.assertEqual(text, self.pointer() + "\n\n" + self.rule())
         self.assertIn("worker-low", text)
 
+    def test_direct_session_gets_the_free_agent_text_not_the_orchestration_rule(self):
+        text = self.context(DIRECT)
+        self.assertEqual(text, self.pointer() + "\n\n" + self.free_rule())
+        self.assertNotIn(self.rule().splitlines()[0], text)
+        self.assertNotIn("Coordinating workers", text)
+        self.assertIn("not an orchestrator", text)
+        # the wrapped session still gets exactly the orchestration text
+        wrapped = self.context({"VAULT_CODEX_DEPTH": "1"})
+        self.assertEqual(wrapped, self.pointer() + "\n\n" + self.rule())
+        self.assertNotIn("Free agent rules", wrapped)
+
+    def test_direct_layer_off_behaviour_is_unchanged(self):
+        self.assertEqual(self.context({"VAULT_ORCH": "off", **DIRECT}), self.pointer())
+        self.assertEqual(self.context(DIRECT, profile="memory"), self.pointer())
+
+    def test_direct_vault_override_replaces_the_free_agent_default(self):
+        custom = self.data / "config" / "codex"
+        custom.mkdir(parents=True)
+        (custom / "free-agent-instructions.md").write_text("My own free rule.\n", encoding="utf-8")
+        self.assertEqual(self.context(DIRECT), self.pointer() + "\n\nMy own free rule.")
+        # the override of the other file does not touch a direct session, and vice versa
+        (custom / "orchestration-instructions.md").write_text("My own rule.\n", encoding="utf-8")
+        self.assertEqual(self.context(DIRECT), self.pointer() + "\n\nMy own free rule.")
+        self.assertEqual(self.context({"VAULT_CODEX_DEPTH": "1"}), self.pointer() + "\n\nMy own rule.")
+
+    def test_direct_resume_deduplicates_the_free_agent_text(self):
+        first = self.free_rule().splitlines()[0]
+        both = self.rollout(self.pointer(), first, name="both.jsonl")
+        only_pointer = self.rollout(self.pointer(), name="p.jsonl")
+        only_rule = self.rollout(first, name="r.jsonl")
+        neither = self.rollout("hello", name="n.jsonl")
+        # the orchestration text in the history does not count as the free-agent text
+        wrong = self.rollout(self.pointer(), self.rule().splitlines()[0], name="w.jsonl")
+        self.assertEqual(self.resume(both, DIRECT), "")
+        self.assertEqual(self.resume(only_pointer, DIRECT), self.free_rule())
+        self.assertEqual(self.resume(only_rule, DIRECT), self.pointer())
+        self.assertEqual(self.resume(neither, DIRECT), self.pointer() + "\n\n" + self.free_rule())
+        self.assertEqual(self.resume(wrong, DIRECT), self.free_rule())
+
+    def test_direct_subagent_still_gets_nothing(self):
+        rollout = self.rollout(first={"type": "session_meta", "payload": {
+            "source": {"subagent": {"thread_spawn": {}}}, "parent_thread_id": "p"}})
+        payload = {"hook_event_name": "SessionStart", "session_id": "s", "source": "startup",
+                   "transcript_path": rollout}
+        self.assertEqual(self.emit(DIRECT, None, payload), "")
+
     def test_pointer_alone_with_off_or_memory(self):
         self.assertEqual(self.context({"VAULT_ORCH": "off"}), self.pointer())
         self.assertEqual(self.context(profile="memory"), self.pointer())
@@ -268,6 +322,7 @@ class TestOrchestrationContextHook(Base):
         spec.loader.exec_module(hook)
         gate = hook._load_gate()
         env = {k: v for k, v in os.environ.items() if k not in ("VAULT_DATA", "VAULT_HOME")}
+        env["VAULT_CODEX_DEPTH"] = "1"
         payload = {"hook_event_name": "SessionStart", "source": "startup", "cwd": str(self.tmp)}
         out = io.StringIO()
         with mock.patch.dict(os.environ, env, clear=True), \
