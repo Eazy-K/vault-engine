@@ -24,6 +24,7 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests/ for bare sibling imports
 import _isolation  # noqa: F401  (scrubs VAULT_DATA and friends)
 
 sys.modules.setdefault("winreg", types.SimpleNamespace(

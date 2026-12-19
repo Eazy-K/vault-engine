@@ -8,6 +8,7 @@ import sys
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests/ for bare sibling imports
 from test_memory_profile import Base, TOOLS_DIR
 
 
