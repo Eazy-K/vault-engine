@@ -402,3 +402,45 @@ def active(data=None, start=None) -> bool:
         return in_scope(start, data)
     except Exception:
         return True
+
+
+# --- Codex session measurement (logging only, never gates anything) -----------------
+
+CODEX_DEPTH_ENV = "VAULT_CODEX_DEPTH"
+
+
+def codex_mode() -> str:
+    """"wrapped" when VAULT_CODEX_DEPTH parses as an integer >= 1 (set by the codex-worker
+    wrapper for the Codex child it starts), otherwise "direct"."""
+    try:
+        return "wrapped" if int(os.environ.get(CODEX_DEPTH_ENV, "").strip()) >= 1 else "direct"
+    except ValueError:
+        return "direct"
+
+
+def codex_subagent(payload=None) -> bool:
+    """True when a Codex hook payload comes from a spawned subagent: a non-empty
+    `agent_id` / `agent_type`; keys present but empty mean the main session; with neither
+    key the rollout's first record decides (context-warn._is_subagent_rollout). Fails
+    open to False."""
+    try:
+        if not isinstance(payload, dict):
+            return False
+        if any(_text(payload.get(k)) for k in ("agent_id", "agent_type")):
+            return True
+        if "agent_id" in payload or "agent_type" in payload:
+            return False
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "codex-hooks",
+                            "context-warn.py")
+        spec = importlib.util.spec_from_file_location("vault_context_warn", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return bool(module._is_subagent_rollout(payload.get("transcript_path")))
+    except Exception:
+        return False
+
+
+def codex_log_fields(payload=None) -> dict:
+    """The two measurement fields Codex hook records share."""
+    return {"codex_mode": codex_mode(), "subagent": codex_subagent(payload)}

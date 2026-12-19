@@ -91,10 +91,19 @@ def compute(events: list[dict], sequences: list[dict] | None = None,
     unjoined_reinforce = 0
     excl_reinforced: set[tuple[str, str]] = set()
     excl_opened: set[tuple[str, str]] = set()
-    for e in events:
+    last_rein: dict[str, int] = {}
+    task_notes: dict[str, list[str]] = {}
+    for i, e in enumerate(events):
+        if isinstance(e, dict) and e.get("event") == "reinforce" and e.get("task"):
+            last_rein[e["task"]] = i
+            task_notes.setdefault(e["task"], []).extend(_ids(e.get("notes")))
+    for i, e in enumerate(events):
         if not isinstance(e, dict) or e.get("event") != "reinforce":
             continue
-        notes = _ids(e.get("notes"))
+        if e.get("task") and last_rein[e["task"]] != i:
+            continue  # several records of one task: evaluated once, with the union of notes
+        notes = (list(dict.fromkeys(task_notes[e["task"]])) if e.get("task")
+                 else _ids(e.get("notes")))
         ctx = by_task.get(e.get("task")) if e.get("task") else None
         if ctx is None:
             unjoined_reinforce += 1

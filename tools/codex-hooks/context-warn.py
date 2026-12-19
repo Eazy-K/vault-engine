@@ -9,6 +9,7 @@ hooks for subagents at all is unverified live.
 
 from __future__ import annotations
 
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -157,6 +158,33 @@ def _orchestration_active(payload=None) -> bool:
         return True
 
 
+def _log(payload: dict, tokens: int | None, threshold: int, warned: bool, subagent: bool) -> None:
+    """Append one `context_warn` measurement to the vault usage log (never trims, fails open)."""
+    try:
+        raw = os.environ.get("VAULT_DATA") or os.environ.get("VAULT_HOME")
+        if not raw:
+            return
+        data_dir = Path(raw).expanduser()
+        if not data_dir.is_dir():
+            return
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "orch_gate.py")
+        spec = importlib.util.spec_from_file_location("orch_gate", path)
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        event = {"ts": datetime.now().isoformat(timespec="seconds"), "agent": "codex",
+                 "session": str(payload.get("session_id") or ""), "event": "context_warn",
+                 "codex_mode": gate.codex_mode(), "subagent": subagent,
+                 "context_tokens": tokens, "threshold": threshold, "warned": warned}
+        graph_dir = data_dir / ".graph"
+        graph_dir.mkdir(exist_ok=True)
+        with (graph_dir / "usage.log").open("a", encoding="utf-8", newline="\n") as stream:
+            stream.write(json.dumps(event, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
 def main() -> None:
     try:
         payload = json.load(sys.stdin)
@@ -165,32 +193,41 @@ def main() -> None:
     if not _orchestration_active(payload):
         return
     # Codex payloads currently carry no agent_id; subagents are detected via the rollout session_meta.
-    if not isinstance(payload, dict) or payload.get("agent_id"):
+    if not isinstance(payload, dict):
+        return
+    threshold = _threshold()
+    if payload.get("agent_id"):
+        _log(payload, None, threshold, False, True)
         return
     rollout = _rollout_path(payload)
     if rollout is not None and _is_subagent_rollout(str(rollout)):
+        _log(payload, None, threshold, False, True)
         return
     if rollout is None:
+        _log(payload, None, threshold, False, False)
         _emit()
         return
     context = _latest_context(rollout)
     if context is None:
+        _log(payload, None, threshold, False, False)
         _emit()
         return
     tokens, window = context
     state = _state_path(payload, rollout)
-    threshold = _threshold()
     if tokens < threshold:
         try:
             state.unlink(missing_ok=True)
         except OSError:
             pass
+        _log(payload, tokens, threshold, False, False)
         _emit()
         return
     last_warned = _last_warning(state)
     if tokens - last_warned < GROWTH_STEP:
+        _log(payload, tokens, threshold, False, False)
         _emit()
         return
+    _log(payload, tokens, threshold, True, False)
     detail = f"{tokens:,} token"
     if window:
         detail += f" / {window:,} ({tokens / window:.0%})"

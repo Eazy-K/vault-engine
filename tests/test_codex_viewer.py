@@ -2,6 +2,7 @@
 checker and the no-retry flow. No live codex call: subprocess functions are mocked."""
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 import tempfile
@@ -56,9 +57,10 @@ class ViewerBase(unittest.TestCase):
         with mock.patch.object(codex_worker, "codex_exe", return_value=["codex"]), \
              mock.patch.object(codex_worker, "codex_version_text", return_value=version), \
              mock.patch.object(codex_worker, "exec_viewer", side_effect=fake_exec) as ex, \
-             mock.patch.object(codex_worker, "log_codex_exec"), \
+             mock.patch.object(codex_worker, "log_codex_exec") as logged, \
              mock.patch("builtins.print"):
             rc = codex_worker.run_viewer(self.args(**kw))
+        self.log_mock = logged
         return rc, ex
 
 
@@ -231,6 +233,14 @@ class TestStrictFlow(ViewerBase):
 
 
 class TestFlow(ViewerBase):
+    def test_viewer_record_has_duration_and_thread_id_but_no_task(self):
+        started = json.dumps({"type": "thread.started", "thread_id": "thread-v1"})
+        rc, _ = self.run_flow(result=(0, GOOD, started + "\n"))
+        self.assertEqual(rc, 0)
+        kwargs = self.log_mock.call_args.kwargs
+        self.assertEqual(kwargs["thread_id"], "thread-v1")
+        self.assertIsInstance(kwargs["duration_s"], float)
+        self.assertNotIn("task", kwargs)
     def test_parallel_runs_for_same_clip_get_their_own_result(self):
         import threading
         results, active, peak, lock = {}, [0], [0], threading.Lock()
@@ -332,6 +342,14 @@ class TestFlow(ViewerBase):
         rc, ex = self.run_flow(dry_run=True)
         self.assertEqual(rc, 0)
         ex.assert_not_called()
+
+
+class TestViewerChildEnv(unittest.TestCase):
+    def test_viewer_child_gets_the_wrapper_depth_counter(self):
+        code = "import os, sys; sys.stdout.write(os.environ.get('VAULT_CODEX_DEPTH', 'unset'))"
+        with mock.patch.dict(codex_worker.os.environ, {"VAULT_CODEX_DEPTH": "1"}):
+            rc, out, _, timed_out = codex_worker.exec_viewer([sys.executable, "-c", code], 60)
+        self.assertEqual((rc, out, timed_out), (0, "2", False))
 
 
 if __name__ == "__main__":

@@ -157,6 +157,7 @@ class TestAgentGuardLog(unittest.TestCase):
     def run_guard(self, payload, data, **extra):
         env = {**os.environ, "VAULT_DATA": str(data)}
         env.pop("VAULT_AGENT_GUARD", None)
+        env.pop("VAULT_CODEX_DEPTH", None)
         env.update(extra)
         return invoke(payload, env=env)
 
@@ -180,6 +181,19 @@ class TestAgentGuardLog(unittest.TestCase):
             self.assertEqual((allow["decision"], allow["agent_type"]), ("allow", "worker-low"))
             self.assertNotIn("reason", allow)
             self.assertNotIn("SECRET", (Path(d) / ".graph" / "usage.log").read_text(encoding="utf-8"))
+
+    def test_log_has_session_codex_mode_and_subagent(self):
+        with tempfile.TemporaryDirectory() as d:
+            spawn_payload = {"tool_name": "spawn_agent", "session_id": "s-1",
+                             "tool_input": {"agent_type": "worker-low"}}
+            self.run_guard(spawn_payload, d)
+            self.run_guard(dict(spawn_payload, agent_id="a1"), d)
+            self.run_guard(spawn_payload, d, VAULT_CODEX_DEPTH="2")
+            direct, sub, wrapped = self.entries(d)
+            self.assertEqual((direct["session"], direct["codex_mode"], direct["subagent"]),
+                             ("s-1", "direct", False))
+            self.assertEqual((sub["codex_mode"], sub["subagent"]), ("direct", True))
+            self.assertEqual((wrapped["codex_mode"], wrapped["subagent"]), ("wrapped", False))
 
     def test_non_spawn_and_off_switch_log_nothing(self):
         with tempfile.TemporaryDirectory() as d:

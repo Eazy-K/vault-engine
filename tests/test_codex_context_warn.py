@@ -24,6 +24,7 @@ class TestCodexContextWarn(unittest.TestCase):
         self.rollout = self.tmp / "rollout.jsonl"
         self.env = dict(os.environ)
         self.env["CODEX_CONTEXT_WARN_STATE_DIR"] = str(self.tmp / "state")
+        self.env.pop("VAULT_CODEX_DEPTH", None)
 
     def _run(self, payload=None):
         payload = payload or {"session_id": "session-test",
@@ -78,6 +79,60 @@ class TestCodexContextWarn(unittest.TestCase):
     def test_subagent_does_not_receive_orchestration_reminder(self):
         out = self._run({"session_id": "session-test", "agent_id": "worker-1"})
         self.assertEqual(out.stdout.strip(), "")
+
+    def _log(self):
+        path = self.tmp / "data" / ".graph" / "usage.log"
+        return ([json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+                if path.exists() else [])
+
+    def _logged_run(self, payload=None, **env):
+        (self.tmp / "data").mkdir(exist_ok=True)
+        self.env["VAULT_DATA"] = str(self.tmp / "data")
+        self.env.pop("VAULT_CODEX_DEPTH", None)
+        self.env.update(env)
+        return self._run(payload)
+
+    def test_log_record_and_unchanged_stdout(self):
+        self._write_context(160000)
+        plain = self._run()  # no VAULT_DATA: nothing is logged
+        self.assertEqual(self._log(), [])
+        (self.tmp / "state").mkdir()  # so the second run sees the "already warned" state
+        out = self._logged_run()
+        self.assertEqual(out.stdout, plain.stdout)
+        (event,) = self._log()
+        self.assertEqual((event["event"], event["agent"], event["session"], event["codex_mode"],
+                          event["subagent"], event["context_tokens"], event["threshold"],
+                          event["warned"]),
+                         ("context_warn", "codex", "session-test", "direct", False, 160000, 150000, True))
+        again = self._logged_run()  # inside the growth step: no warning, still logged
+        self.assertNotIn("[context-warn]", again.stdout)
+        self.assertIs(self._log()[-1]["warned"], False)
+
+    def test_log_below_threshold_wrapped_and_unknown_context(self):
+        self._write_context(1000)
+        out = self._logged_run(VAULT_CODEX_DEPTH="1")
+        self.assertNotIn("[context-warn]", out.stdout)
+        self.assertEqual((self._log()[-1]["codex_mode"], self._log()[-1]["context_tokens"],
+                          self._log()[-1]["warned"]), ("wrapped", 1000, False))
+        self._logged_run({"session_id": "session-test"})  # no rollout: tokens unknown
+        self.assertIsNone(self._log()[-1]["context_tokens"])
+
+    def test_subagent_sessions_log_and_stay_silent(self):
+        out = self._logged_run({"session_id": "session-test", "agent_id": "worker-1"})
+        self.assertEqual(out.stdout.strip(), "")
+        self._meta({"parent_thread_id": "p"})
+        out = self._logged_run()
+        self.assertEqual(out.stdout.strip(), "")
+        self.assertEqual([(e["subagent"], e["warned"], e["context_tokens"]) for e in self._log()],
+                         [(True, False, None), (True, False, None)])
+
+    def test_log_failure_never_changes_the_hook(self):
+        self._write_context(160000)
+        (self.tmp / "data").mkdir()
+        (self.tmp / "data" / ".graph").write_text("a file, not a directory", encoding="utf-8")
+        out = self._logged_run()
+        self.assertEqual(out.returncode, 0)
+        self.assertIn("[context-warn]", out.stdout)
 
     def test_malformed_input_is_silent(self):
         out = subprocess.run([sys.executable, str(SCRIPT)], input="not json",

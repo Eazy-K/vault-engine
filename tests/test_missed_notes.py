@@ -65,6 +65,13 @@ class MissedNotesTest(unittest.TestCase):
         self.assertIsNone(res["signal_opened_not_shown"])
         self.assertEqual(res["union"]["missed"], 4)
 
+    def test_several_reinforce_records_of_a_task_use_the_union_once(self):
+        events = [ctx("aaaaaa", "s1", ["a/shown"], omitted=["a/cut"]),
+                  reinforce("aaaaaa", ["a/shown", "a/cut"]),
+                  reinforce("aaaaaa", ["a/shown"])]  # rerun with fewer notes
+        s2 = missed_notes.compute(events)["signal_reinforced_not_shown"]
+        self.assertEqual((s2["used"], s2["missed"]), (2, 1))
+
     def test_events_without_core_field_are_excluded(self):
         old = ctx("oooooo", "s1", ["a/shown"])
         del old["core"]

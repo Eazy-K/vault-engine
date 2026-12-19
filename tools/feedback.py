@@ -162,7 +162,7 @@ def build_metrics(paths: "g.Paths") -> dict:
     notes = g.load_notes(paths.data, paths.defaults_dir, g.runtime_profile(paths.data))
     events = g.read_usage(paths)
     contexts = [e for e in events if e.get("event") == "context"]
-    reinforces = [e for e in events if e.get("event") == "reinforce"]
+    reinforces = g.merged_reinforces(events)
     closed = {e["task"] for e in reinforces if e.get("task")}
     done = sum(1 for c in contexts if c.get("task") in closed)
     rate = round(done / len(contexts), 3) if contexts else None

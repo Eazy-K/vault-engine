@@ -279,6 +279,21 @@ class TestShowBody(_Ctx):
         self.assertIn("b", ev["scores"])
         self.assertTrue(set(ev["omitted"]) <= set(ev["scores"]))
 
+    def test_context_hint_text_is_pinned(self):
+        """The `context` hint is the Claude-facing contract: the Codex outcome nudge lives in
+        `reinforce`, not here, so this line must not change."""
+        self.note("a", "x")
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            out = self.run_context(seed=["a"], no_log=False)
+        hint = out.strip().splitlines()[-1]
+        task = hint.rsplit("--task ", 1)[1].removesuffix(" -->")
+        self.assertEqual(hint, (
+            "<!-- when done, append the ids of the notes that actually helped (if none did, "
+            "append nothing; optionally add --outcome ok|partial|fail, and --rework if the work "
+            f"needed a redo): python \"{graph.Path(graph.__file__).resolve()}\" reinforce "
+            f"--task {task} -->"))
+        self.assertNotIn("Outcome missing", out)
+
     def test_reinforce_warns_on_unknown_task(self):
         self.note("a", "x")
         graph.log_usage(self.paths, {"event": "context", "task": "known"})

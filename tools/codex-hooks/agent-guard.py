@@ -119,6 +119,21 @@ def decide(payload: object, profiles: dict[str, tuple[str, str]]) -> str | None:
     return None
 
 
+def _gate_fields(payload) -> dict:
+    """codex_mode and subagent for the log record (tools/orch_gate.py); {} on any problem,
+    so logging can never affect the hook."""
+    try:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "orch_gate.py")
+        spec = importlib.util.spec_from_file_location("orch_gate", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.codex_log_fields(payload)
+    except Exception:
+        return {}
+
+
 def _log(payload: object, reason: str | None) -> None:
     """Record one spawn evaluation in the vault usage log (no message text)."""
     try:
@@ -137,6 +152,8 @@ def _log(payload: object, reason: str | None) -> None:
                  "agent_type": role if isinstance(role, str) else None}
         if reason:
             event["reason"] = reason
+        event["session"] = str(payload.get("session_id") or "")
+        event.update(_gate_fields(payload))
         graph_dir = data_dir / ".graph"
         graph_dir.mkdir(exist_ok=True)
         with (graph_dir / "usage.log").open("a", encoding="utf-8", newline="\n") as stream:
