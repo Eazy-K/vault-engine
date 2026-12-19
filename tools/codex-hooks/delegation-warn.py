@@ -541,6 +541,15 @@ def _gate_fields(payload) -> dict:
         return {}
 
 
+def _direct_session() -> bool:
+    """True for a directly opened Codex session (a free agent: the delegation warning is
+    not emitted, the counters are still logged). Any problem means not direct."""
+    try:
+        return _gate_fields({}).get("codex_mode") == "direct"
+    except Exception:
+        return False
+
+
 def _orchestration_active(payload=None) -> bool:
     """False when the orchestration layer is off for this session (VAULT_ORCH=off, the
     data dir's profile is memory, or the session started in a folder the engine does
@@ -618,7 +627,8 @@ def main() -> None:
                 state["reads"] += 1
             should_warn = (counted and state["count"] >= THRESHOLD
                            and not state["warned"] and state["spawned"] == 0
-                           and ab_arm(session_id) != "silent")
+                           and ab_arm(session_id) != "silent"
+                           and not _direct_session())
             if should_warn:
                 state["warned"] = True
             _save_state(path, state)

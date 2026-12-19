@@ -2334,6 +2334,12 @@ def cmd_query(args, content: bool) -> None:
     results = retrieve(graph, args.text, args.seed, args.threshold, args.depth,
                        include_core=content or args.core, semantic=not args.no_semantic,
                        project_notes=project_seeds + also_seeds)
+    if content and detect_agent()[0] == "codex" and orch_gate.codex_mode() == "direct":
+        # A directly opened Codex session is a free agent: the load list leaves out the
+        # notes marked `layer: orchestration`. Only this list; the graph itself is
+        # untouched, so show, reinforce, lint and query still see those notes.
+        results = [r for r in results
+                   if graph.notes[r["id"]].meta.get("layer") != ORCHESTRATION_LAYER]
     if args.json:
         print(json.dumps(results, indent=2, ensure_ascii=False))
         return

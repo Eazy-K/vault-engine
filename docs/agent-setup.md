@@ -221,7 +221,12 @@ Codex the "read the vault's `AGENTS.md` first" instruction, and only in a folder
 recognises. It works in both profiles: under the `memory` profile it installs that one
 entry and no worker profile (the full profile adds the other Codex hooks and the worker
 profiles). Then the user approves the new hook once with `/hooks` inside Codex; until then
-Codex starts without the instruction (`doctor` warns). Do not tell Codex users to run `setup --user-level`: it no longer writes
+Codex starts without the instruction (`doctor` warns).
+A Codex session the user opens directly is a free agent: under the full profile it gets 
+`defaults/config/codex/free-agent-instructions.md` (a file at `<data>/config/codex/free-agent-instructions.md` 
+replaces it) instead of the orchestration rule, its delegation reminders stay silent, and `context` leaves 
+`layer: orchestration` notes out of its load list. A worker that Claude starts through `codex-worker` 
+(`VAULT_CODEX_DEPTH` set) keeps the orchestration behaviour. Do not tell Codex users to run `setup --user-level`: it no longer writes
 `~/.codex/AGENTS.md` (a line there would reach every folder). It still adds the routing line
 to `~/.claude/CLAUDE.md` for Claude Code, if the user wants Claude to find the vault in every
 folder. `update --all` removes the line an older `--user-level` wrote into
@@ -548,6 +553,8 @@ after step 2.
      codex/developer-instructions.md   block in developer_instructions of config.toml
      codex/orchestration-instructions.md  not merged; read by the Codex SessionStart hook
                                        while orchestration is active (VAULT_ORCH)
+     codex/free-agent-instructions.md  same, but for a directly opened Codex session (no
+                                       VAULT_CODEX_DEPTH); replaces the orchestration text there
      codex/default.rules               marked block in rules/default.rules
      codex/config.toml                 TOML keys/tables upserted into config.toml
      codex/config.windows.toml         same, applied only on Windows (.linux, .darwin too)
