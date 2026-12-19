@@ -635,7 +635,7 @@ def codex_version_text(exe: list[str]) -> str:
 def exec_viewer(argv: list[str], timeout: int) -> tuple[int | None, str, str, bool]:
     """Run codex with stdin closed; (exit code, stdout, stderr, timed_out)."""
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE)
+                            stderr=subprocess.PIPE, env=child_env())
     try:
         so, se = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:

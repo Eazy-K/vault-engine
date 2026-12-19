@@ -344,5 +344,13 @@ class TestFlow(ViewerBase):
         ex.assert_not_called()
 
 
+class TestViewerChildEnv(unittest.TestCase):
+    def test_viewer_child_gets_the_wrapper_depth_counter(self):
+        code = "import os, sys; sys.stdout.write(os.environ.get('VAULT_CODEX_DEPTH', 'unset'))"
+        with mock.patch.dict(codex_worker.os.environ, {"VAULT_CODEX_DEPTH": "1"}):
+            rc, out, _, timed_out = codex_worker.exec_viewer([sys.executable, "-c", code], 60)
+        self.assertEqual((rc, out, timed_out), (0, "2", False))
+
+
 if __name__ == "__main__":
     unittest.main()
