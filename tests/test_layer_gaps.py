@@ -16,6 +16,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests/ for bare sibling imports
 from test_profile_gaps import DoctorBase, onboarding, graph, codex_hooks
 import test_codex_orch_switch as orch
 

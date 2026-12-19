@@ -19,6 +19,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests/ for bare sibling imports
 from test_memory_profile import Base, TOOLS_DIR, claude_hooks, graph, onboarding
 
 import codex_hooks  # noqa: E402  (TOOLS_DIR is on sys.path after test_memory_profile)
