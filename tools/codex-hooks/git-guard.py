@@ -75,12 +75,15 @@ def main() -> None:
         payload = json.load(sys.stdin)
         command = shared.command_of(payload, SHELL_TOOLS)
         agent = subagent_label(payload) if command else None
+        subagent = bool(agent)  # measured before the folder scope may clear `agent`
         if agent and not ban_applies(payload):
             agent = None  # outside the engine's folders only force push / --no-verify stay blocked
         reason = shared.decide(command, agent) if command else None
         if reason:
             print(shared.deny_json(reason))
-            shared.log_block("git_block", payload, agent="codex", reason=reason[:200])
+            mode = _load(Path(__file__).resolve().parent.parent / "orch_gate.py", "orch_gate").codex_mode()
+            shared.log_block("git_block", payload, agent="codex", reason=reason[:200],
+                             codex_mode=mode, subagent=subagent)
     except Exception:
         return
 

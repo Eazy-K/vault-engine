@@ -91,9 +91,13 @@ def compute(events: list[dict], sequences: list[dict] | None = None,
     unjoined_reinforce = 0
     excl_reinforced: set[tuple[str, str]] = set()
     excl_opened: set[tuple[str, str]] = set()
-    for e in events:
+    last_rein = {e["task"]: i for i, e in enumerate(events)
+                 if isinstance(e, dict) and e.get("event") == "reinforce" and e.get("task")}
+    for i, e in enumerate(events):
         if not isinstance(e, dict) or e.get("event") != "reinforce":
             continue
+        if e.get("task") and last_rein[e["task"]] != i:
+            continue  # a rerun of the same task (outcome added): only the last record counts
         notes = _ids(e.get("notes"))
         ctx = by_task.get(e.get("task")) if e.get("task") else None
         if ctx is None:

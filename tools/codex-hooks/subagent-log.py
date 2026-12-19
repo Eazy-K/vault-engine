@@ -93,6 +93,21 @@ def last_message(payload: dict) -> tuple[int, str]:
 
 
 
+def _gate_fields(payload) -> dict:
+    """codex_mode and subagent for the log record (tools/orch_gate.py); {} on any problem,
+    so logging can never affect the hook."""
+    try:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "orch_gate.py")
+        spec = importlib.util.spec_from_file_location("orch_gate", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.codex_log_fields(payload)
+    except Exception:
+        return {}
+
+
 def log_event(payload: dict) -> None:
     if not payload:
         return
@@ -113,6 +128,7 @@ def log_event(payload: dict) -> None:
         if "stop_hook_active" in payload:
             event["stop_hook_active"] = bool(payload["stop_hook_active"])
         event["last_message_chars"], event["last_message_source"] = last_message(payload)
+        event.update(_gate_fields(payload))
         with open(os.path.join(graph_dir, "usage.log"), "a", encoding="utf-8",
                   newline="\n") as f:
             f.write(json.dumps(event, ensure_ascii=False) + "\n")

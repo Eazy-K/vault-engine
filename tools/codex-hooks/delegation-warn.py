@@ -481,7 +481,7 @@ def _load_state(path: Path) -> dict:
     return state
 
 
-def _log_prompt(session_id: str, state: dict, cwd: object = None) -> None:
+def _log_prompt(session_id: str, state: dict, cwd: object = None, payload: object = None) -> None:
     """Append a completed Codex turn to the local usage log, if configured."""
     try:
         raw = os.environ.get("VAULT_DATA") or os.environ.get("VAULT_HOME")
@@ -499,7 +499,14 @@ def _log_prompt(session_id: str, state: dict, cwd: object = None) -> None:
                  "warned": bool(state.get("warned")), "threshold": THRESHOLD,
                  "coordination_calls": int(state.get("coordination") or 0),
                  "spawned": int(state.get("spawned") or 0),
-                 "tools": dict(state.get("tools") or {})}
+                 "tools": dict(state.get("tools") or {}),
+                 # would_warn: this turn's counters meet the warning condition (counted
+                 # calls >= THRESHOLD and no worker spawned), whether or not the message
+                 # was emitted (already warned, A/B silent arm). A warning that was
+                 # emitted always counts, even if a spawn came later in the turn.
+                 "would_warn": bool(state.get("warned")) or (
+                     int(state.get("count") or 0) >= THRESHOLD and int(state.get("spawned") or 0) == 0)}
+        event.update(_gate_fields(payload))
         event.update(measurement_fields(session_id, cwd))
         with (graph_dir / "usage.log").open("a", encoding="utf-8", newline="\n") as stream:
             stream.write(json.dumps(event, ensure_ascii=False) + "\n")
@@ -517,6 +524,21 @@ def _save_state(path: Path, state: dict) -> None:
             temp_path.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def _gate_fields(payload) -> dict:
+    """codex_mode and subagent for the log record (tools/orch_gate.py); {} on any problem,
+    so logging can never affect the hook."""
+    try:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "orch_gate.py")
+        spec = importlib.util.spec_from_file_location("orch_gate", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.codex_log_fields(payload)
+    except Exception:
+        return {}
 
 
 def _orchestration_active(payload=None) -> bool:
@@ -575,13 +597,13 @@ def main() -> None:
             if is_stop:
                 # Codex requires JSON on stdout for Stop; "{}" is a no-op.
                 if state.get("turn_id") == turn_id:
-                    _log_prompt(session_id, state, payload.get("cwd"))
+                    _log_prompt(session_id, state, payload.get("cwd"), payload)
                     _save_state(path, _fresh_state())
                 print("{}")
                 return
             if state.get("turn_id") != turn_id:
                 if state.get("turn_id") is not None:
-                    _log_prompt(session_id, state, payload.get("cwd"))
+                    _log_prompt(session_id, state, payload.get("cwd"), payload)
                 state = _fresh_state(turn_id)
             counted = False
             state["tools"][tool] = state["tools"].get(tool, 0) + 1

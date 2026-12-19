@@ -2179,6 +2179,8 @@ def log_usage(paths: Paths, event: dict) -> None:
     agent, session = detect_agent()
     event = {"ts": datetime.now().isoformat(timespec="seconds"), "agent": agent,
              "session": session, "machine": machine_name(paths), **event}
+    if agent == "codex":
+        event["codex_mode"] = orch_gate.codex_mode()
     if PROBE["on"]:
         event["probe"] = True
     try:
@@ -2568,11 +2570,21 @@ def cmd_reinforce(args) -> None:
         print(f"WARN: task {args.task} not found in any context event of usage.log",
               file=sys.stderr)
     event = {"event": "reinforce", "task": args.task, "notes": ids}
-    if getattr(args, "outcome", None):
-        event["outcome"] = args.outcome
+    outcome = getattr(args, "outcome", None)
+    if outcome:
+        event["outcome"] = outcome
     if getattr(args, "rework", False):
         event["rework"] = True
+    is_codex = detect_agent()[0] == "codex" and not PROBE["on"]
+    # Codex completion call: it already reinforced this task with the same notes but no
+    # outcome, and this call only adds the outcome -- the edges were strengthened once.
+    completion = bool(is_codex and outcome and args.task and any(
+        e.get("event") == "reinforce" and e.get("task") == args.task and not e.get("outcome")
+        and set(e.get("notes") or []) == set(ids) for e in read_usage(paths)))
     log_usage(paths, event)
+    if completion:
+        print(f"outcome {outcome} recorded for task {args.task}; edges were already strengthened")
+        return
     if PROBE["on"]:
         # doctor --live: only the marked log line. No feedback send, update check, decay
         # stamp/decay, learned-file write or commit.
@@ -2603,6 +2615,13 @@ def cmd_reinforce(args) -> None:
     if project:
         for line in status_note_warning(paths, project):
             print(line)
+    if is_codex and not outcome:
+        # Codex agents tend to leave --outcome out; one extra line asks for the rerun.
+        # The rerun writes the outcome record but does not strengthen the edges again.
+        note_args = "".join(f" {i}" for i in ids) if ids else " none"
+        task_arg = f" --task {args.task}" if args.task else ""
+        print(f"Outcome missing: rerun with --outcome ok|partial|fail: python \"{Path(__file__).resolve()}\" "
+              f"reinforce{task_arg}{note_args} --outcome ok")
 
 
 DELIBERATE_FALLBACKS = {"disabled by --no-semantic", "no query text"}
@@ -2617,6 +2636,15 @@ def _in_range(event: dict, since: str | None, until: str | None) -> bool:
     return not ((since and day < since) or (until and day > until))
 
 
+def last_reinforces(events: list) -> list[dict]:
+    """The `reinforce` events of a usage.log, with only the LAST one kept per task (a
+    Codex rerun that adds the outcome must not count twice, and its outcome wins).
+    Events without a task are all kept. Order is preserved."""
+    rein = [e for e in events if isinstance(e, dict) and e.get("event") == "reinforce"]
+    last = {e["task"]: i for i, e in enumerate(rein) if e.get("task")}
+    return [e for i, e in enumerate(rein) if not e.get("task") or last[e["task"]] == i]
+
+
 def retrieval_stats(events: list[dict], since: str | None = None,
                     until: str | None = None) -> dict:
     """Retrieval health proxies from usage.log events. Each metric skips events that lack
@@ -2627,11 +2655,11 @@ def retrieval_stats(events: list[dict], since: str | None = None,
         if e.get("event") == "context" and e.get("task"):
             contexts.setdefault(e["task"], e)
     all_ctx = [e for e in events if e.get("event") == "context"]
-    reinforces = [e for e in events if e.get("event") == "reinforce"]
+    reinforces = last_reinforces(events)
     reinforced: dict[str, set] = {}
     for e in reinforces:
         if e.get("task"):
-            reinforced.setdefault(e["task"], set()).update(e.get("notes") or [])
+            reinforced[e["task"]] = set(e.get("notes") or [])
 
     def ratio(num, den):
         return round(num / den, 3) if den else None
@@ -2869,13 +2897,14 @@ def declared_breakdown(events: list[dict], since: str | None = None,
     counts = {key: 0 for key, _ in DECLARED_BUCKETS}
     unjoined = 0
     last_ctx: dict[str, int] = {}
+    keep = {id(e) for e in last_reinforces(events)}
     for i, e in enumerate(events):
         if not isinstance(e, dict):
             continue
         if e.get("event") == "context" and e.get("task"):
             last_ctx[e["task"]] = i
             continue
-        if e.get("event") != "reinforce" or not _in_range(e, since, until):
+        if e.get("event") != "reinforce" or id(e) not in keep or not _in_range(e, since, until):
             continue
         notes = list(dict.fromkeys(e.get("notes") or []))
         task = e.get("task")
@@ -2941,7 +2970,7 @@ def cmd_stats(args) -> None:
         return
     events = read_usage(default_paths())
     contexts = [e for e in events if e.get("event") == "context"]
-    reinforces = [e for e in events if e.get("event") == "reinforce"]
+    reinforces = last_reinforces(events)
     # The closure block honors --since/--until: it counts the context calls inside the
     # window; a call is closed when its task has a reinforce event at any time (a
     # reinforce after the window still closes it). The blocks below use all events.

@@ -296,10 +296,26 @@ def _kill(proc: subprocess.Popen) -> None:
     proc.kill()
 
 
+CODEX_DEPTH_ENV = "VAULT_CODEX_DEPTH"
+
+
+def child_env() -> dict:
+    """Environment for the Codex child: a copy of ours with the wrapper depth counter
+    raised by one (missing or invalid parent value counts as 0). Hooks read it to tell
+    a wrapped worker from a directly opened Codex session."""
+    env = dict(os.environ)
+    try:
+        depth = int(env.get(CODEX_DEPTH_ENV, "0"))
+    except ValueError:
+        depth = 0
+    env[CODEX_DEPTH_ENV] = str(depth + 1)
+    return env
+
+
 def run_codex(argv: list[str], prompt: str, out: Path, timeout: int) -> tuple[int | None, bool]:
     """Run codex; returns (exit code, timed_out). Raises FileNotFoundError if codex is missing."""
     with open(out / "events.jsonl", "wb") as so, open(out / "stderr.txt", "wb") as se:
-        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=so, stderr=se)
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=so, stderr=se, env=child_env())
         try:
             proc.communicate(prompt.encode("utf-8"), timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -334,7 +350,15 @@ def render(r: dict) -> str:
         "", f"Codex thread id: {r['thread_id']}", f"Out dir: {r['out']}", ""])
 
 
-def log_codex_exec(wt: Path, events: dict, codex_rc, profile: str | None = None) -> None:
+def _append_usage(paths, event: dict) -> None:
+    paths.usage_log.parent.mkdir(exist_ok=True)
+    with paths.usage_log.open("a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+
+def log_codex_exec(wt: Path, events: dict, codex_rc, profile: str | None = None,
+                   task: str | None = None, duration_s: float | None = None,
+                   thread_id: str | None = None) -> None:
     """Append one `codex_exec` event to the vault's usage.log so Codex token totals
     survive the handback (the relay's own transcript has no Codex usage).
 
@@ -342,7 +366,9 @@ def log_codex_exec(wt: Path, events: dict, codex_rc, profile: str | None = None)
     session is omitted unless the environment names one. exit_code is the codex
     process's own return code; None when the run timed out (the wrapper killed it).
     Does nothing if the vault data dir is unknown or missing. Fails open: any error,
-    including SystemExit from the data-dir lookup, is swallowed."""
+    including SystemExit from the data-dir lookup, is swallowed.
+
+    task, duration_s and thread_id are optional measurement fields, written only when given."""
     try:
         paths = g.default_paths()
         if not paths.data.is_dir():
@@ -361,9 +387,33 @@ def log_codex_exec(wt: Path, events: dict, codex_rc, profile: str | None = None)
                       "turns": events["turns"], "exit_code": codex_rc, "profile": profile})
         if missing:
             event["events_missing"] = True
-        paths.usage_log.parent.mkdir(exist_ok=True)
-        with paths.usage_log.open("a", encoding="utf-8", newline="\n") as f:
-            f.write(json.dumps(event, ensure_ascii=False) + "\n")
+        for key, val in (("task", task), ("duration_s", duration_s), ("thread_id", thread_id)):
+            if val is not None:
+                event[key] = val
+        _append_usage(paths, event)
+    except (Exception, SystemExit):
+        pass
+
+
+def log_codex_acceptance(wt: Path, task: str | None, thread_id: str | None, acceptance: dict,
+                         status: str | None = None) -> None:
+    """Append a `codex_acceptance` event (its own event name, so codex_exec readers do not
+    double count). Same identity fields as the codex_exec record; fails open."""
+    try:
+        paths = g.default_paths()
+        if not paths.data.is_dir():
+            return
+        event = {"ts": datetime.now().isoformat(timespec="seconds"), "event": "codex_acceptance",
+                 "agent": "claude", "agent_type": "codex-worker"}
+        agent, session = g.detect_agent()
+        if agent != "unknown" and session:
+            event["session"] = session
+        event.update({"machine": g.machine_name(paths), "task": task, "thread_id": thread_id,
+                      "ran": bool(acceptance.get("ran")), "exit_code": acceptance.get("exit"),
+                      "status": status})
+        if acceptance.get("command"):
+            event["command"] = acceptance["command"]
+        _append_usage(paths, event)
     except (Exception, SystemExit):
         pass
 
@@ -425,7 +475,9 @@ def _run(args) -> dict | None:
         sys.exit(3)
     duration = round(time.time() - start, 1)
     events = parse_events((out / "events.jsonl").read_text(encoding="utf-8", errors="replace"))
-    log_codex_exec(wt, events, None if timed_out else rc, args.profile)
+    # Early record, before the (untimed) acceptance command can hang or fail.
+    log_codex_exec(wt, events, None if timed_out else rc, args.profile, task=task_id,
+                   duration_s=duration, thread_id=events["thread_id"])
     events_missing = events["turns"] == 0
     if events_missing:
         warn = (f"no turn.completed in {out / 'events.jsonl'}: token usage unknown (not zero); "
@@ -449,9 +501,11 @@ def _run(args) -> dict | None:
         if wip.startswith("failed"):
             blockers.append(f"WIP commit {wip}")
     git = git_info(wt, args.base)  # after the commit, so changed files / log include it
+    accept = run_acceptance(acceptance, wt)
+    log_codex_acceptance(wt, task_id, events["thread_id"], accept, status)
     report = {"task": task_id, "status": status, "exit": exit_code, "worktree": str(wt),
               "branch": branch, "git": git, "codex": sections,
-              "blockers": blockers, "wip_commit": wip, "acceptance": run_acceptance(acceptance, wt),
+              "blockers": blockers, "wip_commit": wip, "acceptance": accept,
               "thread_id": events["thread_id"],
               "metrics": {"duration_s": duration, "turns": events["turns"], "input": events["input"],
                           "cached": events["cached"], "output": events["output"],
@@ -642,9 +696,11 @@ def _run_viewer_locked(args, viewer_input, prof, exe, digest) -> int:
         return 0
     if out_file.exists():
         out_file.unlink()
+    start = time.time()
     rc, stdout, stderr, timed_out = exec_viewer(argv, args.timeout)
     events = parse_events(stdout)
-    log_codex_exec(prep["dir"], events, None if timed_out else rc, args.profile)
+    log_codex_exec(prep["dir"], events, None if timed_out else rc, args.profile,
+                   duration_s=round(time.time() - start, 1), thread_id=events["thread_id"])
     usage = (f"tokens: in {events['input']}, cached {events['cached']}, out {events['output']}, "
              f"reasoning {events['reasoning']}" if events["turns"] else "tokens: UNKNOWN")
     if timed_out:
