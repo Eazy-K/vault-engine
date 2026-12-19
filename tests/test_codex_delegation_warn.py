@@ -29,7 +29,7 @@ class TestCodexDelegationWarn(unittest.TestCase):
         self.data = self.tmp / "data"
         self.data.mkdir()
         self.env["VAULT_DATA"] = str(self.data)
-        self.env.pop("VAULT_CODEX_DEPTH", None)
+        self.env["VAULT_CODEX_DEPTH"] = "1"  # wrapped: today's behaviour; direct tests below
 
     def _run(self, turn_id="turn-1", tool_name="Bash", agent_id=None, event=None,
              tool_input=None):
@@ -183,7 +183,12 @@ class TestCodexDelegationWarn(unittest.TestCase):
         self._run()
         self._run(event="Stop")
         event = self._events()[-1]
-        self.assertEqual((event["codex_mode"], event["subagent"]), ("direct", False))
+        self.assertEqual((event["codex_mode"], event["subagent"]), ("wrapped", False))
+        self.session += "-d"
+        self.env.pop("VAULT_CODEX_DEPTH")
+        self._run()
+        self._run(event="Stop")
+        self.assertEqual(self._events()[-1]["codex_mode"], "direct")
         self.session += "-w"
         self.env["VAULT_CODEX_DEPTH"] = "1"
         self._run()
@@ -206,6 +211,15 @@ class TestCodexDelegationWarn(unittest.TestCase):
         subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(payload),
                        capture_output=True, text=True, env=self.env)
         self.assertIs(self._events()[-1]["subagent"], True)
+
+    def test_direct_session_gets_no_message_but_the_record_keeps_counters(self):
+        self.env.pop("VAULT_CODEX_DEPTH")
+        outputs = [self._run() for _ in range(10)]
+        self.assertTrue(all(not o.stdout.strip() for o in outputs))
+        self._run(event="Stop")
+        event = self._events()[-1]
+        self.assertEqual((event["codex_mode"], event["inline_calls"], event["warned"],
+                          event["would_warn"]), ("direct", 10, False, True))
 
     def test_would_warn_independent_of_whether_warning_was_emitted(self):
         # below threshold: no
