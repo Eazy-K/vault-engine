@@ -30,7 +30,7 @@ mode = os.environ.get("FAKE_MODE", "ok")
 wt = args[args.index("-C") + 1]
 last = args[args.index("-o") + 1]
 with open(os.path.join(os.path.dirname(last), "fake-args.json"), "w") as f:
-    json.dump({"args": args, "prompt": prompt}, f)
+    json.dump({"args": args, "prompt": prompt, "depth": os.environ.get("VAULT_CODEX_DEPTH")}, f)
 if mode == "hang":
     time.sleep(60)
 if mode == "noevents":
@@ -115,15 +115,78 @@ class CodexWorkerTests(unittest.TestCase):
         r = self.run_cli("--json")
         self.assertEqual(r.returncode, 0, r.stderr)
         lines = (self.data / ".graph" / "usage.log").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(lines), 1)
+        self.assertEqual(len(lines), 2)  # codex_exec, then codex_acceptance
         e = json.loads(lines[0])
         self.assertEqual((e["event"], e["agent"], e["agent_type"]), ("codex_exec", "claude", "codex-worker"))
+        self.assertEqual((e["task"], e["thread_id"]), ("0099-demo", "thread-123"))
+        self.assertIsInstance(e["duration_s"], float)
         self.assertEqual((e["input_tokens"], e["cached_input_tokens"], e["output_tokens"],
                           e["reasoning_output_tokens"], e["turns"], e["exit_code"]),
                          (300, 30, 15, 6, 2, 0))
         self.assertEqual(e["cwd"], str(self.wt.resolve()))
         self.assertIn("ts", e)
         self.assertNotIn("session", e)
+
+    def _log(self):
+        return [json.loads(x) for x in
+                (self.data / ".graph" / "usage.log").read_text(encoding="utf-8").splitlines()]
+
+    def _fake_depth(self):
+        return json.loads((self.out / "fake-args.json").read_text(encoding="utf-8"))["depth"]
+
+    def test_child_gets_depth_one_by_default_and_parent_value_plus_one(self):
+        env = {k: v for k, v in os.environ.items() if k != "VAULT_CODEX_DEPTH"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(codex_worker.child_env()["VAULT_CODEX_DEPTH"], "1")
+        for parent, child in (("1", "2"), ("x", "1"), ("", "1"), ("-3", "-2")):
+            with self.subTest(parent=parent), mock.patch.dict(os.environ, {"VAULT_CODEX_DEPTH": parent}):
+                self.assertEqual(codex_worker.child_env()["VAULT_CODEX_DEPTH"], child)
+        # the real child sees it, and the parent's own environment is not changed
+        self.assertEqual(self.run_cli("--json", env_extra={"VAULT_CODEX_DEPTH": "2"}).returncode, 0)
+        self.assertEqual(self._fake_depth(), "3")
+        self.assertNotIn("VAULT_CODEX_DEPTH", os.environ)
+        self.assertEqual(self.run_cli("--json", env_extra={"VAULT_CODEX_DEPTH": "bad"}).returncode, 0)
+        self.assertEqual(self._fake_depth(), "1")
+
+    def test_acceptance_record_is_separate_and_small(self):
+        self.assertEqual(self.run_cli("--json").returncode, 0)
+        execs = [e for e in self._log() if e["event"] == "codex_exec"]
+        acc = [e for e in self._log() if e["event"] == "codex_acceptance"]
+        self.assertEqual((len(execs), len(acc)), (1, 1))
+        a = acc[0]
+        self.assertEqual((a["agent"], a["agent_type"], a["task"], a["thread_id"], a["ran"],
+                          a["exit_code"], a["status"]),
+                         ("claude", "codex-worker", "0099-demo", "thread-123", True, 0, "SUCCESS"))
+        self.assertIn("python", a["command"])
+        self.assertNotIn("input_tokens", a)
+
+    def test_early_exec_record_survives_an_acceptance_that_never_returns(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import graph, codex_worker\n"
+                "def boom(*a, **k): raise RuntimeError('acceptance hung')\n"
+                "codex_worker.run_acceptance = boom\n"
+                "sys.argv = ['graph.py'] + sys.argv[2:]\n"
+                "graph.main()\n")
+        env = {**os.environ, **ENV_GIT, "VAULT_DATA": str(self.data)}
+        env.pop("VAULT_HOME", None)
+        for k in ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID"):
+            env.pop(k, None)
+        r = subprocess.run([sys.executable, "-c", code, str(GRAPH_PATH.parent), "codex-worker",
+                            "--task", str(self.task), "--worktree", str(self.wt), "--out", str(self.out),
+                            "--base", "main", "--codex", str(self.fake)],
+                           capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("acceptance hung", r.stderr)
+        events = self._log()
+        self.assertEqual([e["event"] for e in events], ["codex_exec"])
+        self.assertEqual(events[0]["thread_id"], "thread-123")
+
+    def test_log_codex_exec_optional_fields_are_omitted_when_not_given(self):
+        with mock.patch.dict(os.environ, {"VAULT_DATA": str(self.data)}):
+            codex_worker.log_codex_exec(self.wt, {"input": 1, "cached": 0, "output": 1,
+                                                  "reasoning": 0, "turns": 1}, 0)
+        e = self._log()[0]
+        for key in ("task", "duration_s", "thread_id"):
+            self.assertNotIn(key, e)
 
     def test_empty_events_warns_and_marks_event(self):
         r = self.run_cli("--json", mode="noevents")
