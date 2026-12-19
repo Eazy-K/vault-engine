@@ -2846,6 +2846,75 @@ def format_channel_stats(ch: dict) -> list[str]:
     return lines
 
 
+DECLARED_BUCKETS = (("core", "core"), ("loaded", "loaded"), ("opened", "opened"),
+                    ("no_open_record", "no open record"),
+                    ("not_a_candidate", "not a candidate"))
+
+
+def declared_breakdown(events: list[dict], since: str | None = None,
+                       until: str | None = None) -> dict:
+    """Where the notes declared by `reinforce` came from. Each declared note of a
+    reinforce event inside the window lands in one bucket, first match wins: core
+    (context `core`), loaded (context `notes`), opened (context `omitted` plus a `show`
+    event for it), no_open_record (`omitted`, no such show), not_a_candidate (in none).
+
+    Joins use only fields already logged. A reinforce is joined to the last `context`
+    event with the same `task` that precedes it in the log (list order). A `show` event
+    carries the `task` of its session's latest context call (see cmd_show), so it counts
+    as an open when its task and note match and it sits between that context and the
+    reinforce in list order. Reinforces without a task or without a preceding context
+    (also one whose context is outside the log) are `unjoined` and left out of the
+    percentages. Carry-over from an earlier context call of the same task is not
+    separated: only the last one is consulted."""
+    counts = {key: 0 for key, _ in DECLARED_BUCKETS}
+    unjoined = 0
+    last_ctx: dict[str, int] = {}
+    for i, e in enumerate(events):
+        if not isinstance(e, dict):
+            continue
+        if e.get("event") == "context" and e.get("task"):
+            last_ctx[e["task"]] = i
+            continue
+        if e.get("event") != "reinforce" or not _in_range(e, since, until):
+            continue
+        notes = list(dict.fromkeys(e.get("notes") or []))
+        task = e.get("task")
+        ci = last_ctx.get(task) if task else None
+        if ci is None:
+            unjoined += len(notes)
+            continue
+        ctx = events[ci]
+        core, loaded = set(ctx.get("core") or []), set(ctx.get("notes") or [])
+        omitted = set(ctx.get("omitted") or [])
+        opened = {x.get("note") for x in events[ci + 1:i]
+                  if isinstance(x, dict) and x.get("event") == "show"
+                  and x.get("task") == task}
+        for nid in notes:
+            if nid in core:
+                counts["core"] += 1
+            elif nid in loaded:
+                counts["loaded"] += 1
+            elif nid in omitted:
+                counts["opened" if nid in opened else "no_open_record"] += 1
+            else:
+                counts["not_a_candidate"] += 1
+    total = sum(counts.values())
+    return {"total": total, "unjoined": unjoined, **counts,
+            "percent": {k: (round(100 * v / total, 1) if total else None)
+                        for k, v in counts.items()}}
+
+
+def format_declared_breakdown(b: dict) -> str:
+    if not b["total"] and not b["unjoined"]:
+        return ""
+    parts = ", ".join(f"{label} {b[key]} ({b['percent'][key]:.0f}%)"
+                      for key, label in DECLARED_BUCKETS if b["total"])
+    line = f"declared notes:      {b['total']}" + (f" = {parts}" if parts else "")
+    if b["unjoined"]:
+        line += f"; unjoined {b['unjoined']}"
+    return line
+
+
 def cmd_stats(args) -> None:
     if getattr(args, "tokens", False):
         import token_stats
@@ -2894,6 +2963,8 @@ def cmd_stats(args) -> None:
     except Exception:
         known_ids = None
     missed = missed_notes.compute(events, sequences, known_ids)
+    declared = declared_breakdown(events, getattr(args, "since", None),
+                                  getattr(args, "until", None))
     if getattr(args, "json", False):
         used_json = Counter(n for e in reinforces for n in e.get("notes", []))
         retrieved_json = Counter(n for c in contexts for n in c.get("notes", []))
@@ -2903,6 +2974,7 @@ def cmd_stats(args) -> None:
                           "queue_runs": queue_run_stats(events),
                           "channels": channel_stats(events),
                           "transcripts": transcripts,
+                          "declared_notes": declared,
                           "missed_notes": missed}, indent=2))
         return
     print(f"context calls:       {len(window)}")
@@ -2966,6 +3038,8 @@ def cmd_stats(args) -> None:
                   f"{queue['turns_mean']:.0f} turns mean")
     print(f"reinforce w/o task:  {sum(1 for e in reinforces if not e.get('task'))}")
     print(f"no useful notes:     {sum(1 for e in reinforces if not e.get('notes'))}")
+    if format_declared_breakdown(declared):
+        print(format_declared_breakdown(declared))
     # Retrieved-but-never-used notes point at retrieval noise.
     retrieved = Counter(n for c in contexts for n in c.get("notes", []))
     used = Counter(n for e in reinforces for n in e.get("notes", []))
