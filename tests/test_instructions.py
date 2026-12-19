@@ -282,6 +282,85 @@ class TestReinforceNone(unittest.TestCase):
             self._reinforce(["no-such-note"])
 
 
+class TestReinforceCodexOutcome(unittest.TestCase):
+    """Codex agents often omit --outcome: the first call is recorded as today plus one line
+    asking for a rerun; the rerun adds the outcome without strengthening the edges again."""
+    CODEX = {"CODEX_THREAD_ID": "th", "CODEX_SESSION_ID": "cs"}
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.paths = graph.Paths(graph.ENGINE, self.tmp)
+        for name in ("alpha", "beta"):
+            (self.tmp / f"{name}.md").write_text(f"# {name}\n", encoding="utf-8", newline="\n")
+
+    def _reinforce(self, notes, env=None, outcome=None):
+        args = Namespace(notes=notes, task="abc123", rate=graph.LEARNING_RATE, outcome=outcome,
+                         rework=False)
+        with mock.patch.object(graph, "default_paths", return_value=self.paths), \
+             mock.patch.dict(sys.modules, {"update": None, "feedback": None}), \
+             mock.patch.dict(os.environ, {**{k: v for k, v in os.environ.items() if k not in (
+                 "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID")},
+                 **(env if env is not None else self.CODEX)}, clear=True), \
+             redirect_stdout(StringIO()) as out:
+            graph.cmd_reinforce(args)
+        return out.getvalue()
+
+    def _events(self):
+        return [json.loads(x) for x in
+                (self.tmp / ".graph" / "usage.log").read_text(encoding="utf-8").splitlines()]
+
+    def _weight(self):
+        return graph.Graph(self.paths).weight("alpha", "beta")
+
+    def test_codex_without_outcome_prints_one_rerun_line(self):
+        out = self._reinforce(["alpha", "beta"])
+        lines = [ln for ln in out.splitlines() if "Outcome missing" in ln]
+        self.assertEqual(len(lines), 1)
+        for part in ("--task abc123", "alpha", "beta", "--outcome ok|partial|fail", "reinforce"):
+            self.assertIn(part, lines[0])
+        event = self._events()[-1]
+        self.assertEqual((event["task"], event["notes"], event["codex_mode"]),
+                         ("abc123", ["alpha", "beta"], "direct"))
+        self.assertNotIn("outcome", event)
+
+    def test_rerun_with_outcome_does_not_strengthen_twice(self):
+        self._reinforce(["alpha", "beta"])
+        once = self._weight()
+        self.assertGreater(once, 0)
+        out = self._reinforce(["beta", "alpha"], outcome="ok")  # same set, other order
+        self.assertEqual(self._weight(), once)
+        self.assertIn("outcome ok recorded", out)
+        self.assertNotIn("<->", out)
+        self.assertNotIn("Outcome missing", out)
+        first, second = self._events()
+        self.assertEqual(second["outcome"], "ok")
+        self.assertEqual(len(self._events()), 2)
+
+    def test_outcome_given_at_once_strengthens_and_prints_no_extra_line(self):
+        out = self._reinforce(["alpha", "beta"], outcome="ok")
+        self.assertIn("alpha <-> beta", out)
+        self.assertNotIn("Outcome missing", out)
+        self.assertNotIn("outcome ok recorded", out)
+
+    def test_different_notes_or_task_are_not_a_completion(self):
+        self._reinforce(["alpha", "beta"])
+        once = self._weight()
+        self._reinforce(["alpha"], outcome="ok")  # other note set: a normal call
+        self._reinforce(["alpha", "beta"], outcome="ok", env={**self.CODEX})  # completion
+        self.assertEqual(self._weight(), once)
+
+    def test_non_codex_output_is_unchanged(self):
+        out = self._reinforce(["alpha", "beta"], env={"CLAUDECODE": "1"})
+        self.assertIn("alpha <-> beta", out)
+        self.assertNotIn("Outcome missing", out)
+        # a Claude rerun with the same notes and an outcome strengthens again, as before
+        before = self._weight()
+        out = self._reinforce(["alpha", "beta"], env={"CLAUDECODE": "1"}, )
+        self.assertGreater(self._weight(), before)
+        self.assertNotIn("codex_mode", self._events()[0])
+
+
 class TestCodexSectionEnglish(unittest.TestCase):
     def test_engine_default_codex_section_is_english(self):
         text = (DEFAULTS / "standards" / "orchestration-details.md").read_text(encoding="utf-8")

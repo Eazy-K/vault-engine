@@ -270,6 +270,68 @@ class TestPathsUnderData(unittest.TestCase):
         self.assertFalse((self.engine / ".graph").exists())
 
 
+class TestUsageCodexMode(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        (self.tmp / "data").mkdir()
+        self.paths = graph.Paths(self.tmp / "engine", self.tmp / "data")
+
+    def _logged(self, env):
+        base = {k: v for k, v in os.environ.items() if k not in (
+            "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID",
+            "VAULT_CODEX_DEPTH")}
+        with mock.patch.dict(os.environ, {**base, **env}, clear=True):
+            graph.log_usage(self.paths, {"event": "context", "task": "t"})
+        return graph.read_usage(self.paths)[-1]
+
+    def test_codex_record_says_direct_or_wrapped(self):
+        codex = {"CODEX_THREAD_ID": "th"}
+        self.assertEqual(self._logged(codex)["codex_mode"], "direct")
+        for depth, mode in (("1", "wrapped"), ("3", "wrapped"), ("0", "direct"), ("", "direct"),
+                            ("abc", "direct"), ("-1", "direct")):
+            with self.subTest(depth=depth):
+                self.assertEqual(self._logged({**codex, "VAULT_CODEX_DEPTH": depth})["codex_mode"], mode)
+
+    def test_other_agents_get_no_codex_mode_key(self):
+        for env in ({"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s"}, {},
+                    {"CLAUDECODE": "1", "VAULT_CODEX_DEPTH": "1"}):
+            with self.subTest(env=env):
+                self.assertNotIn("codex_mode", self._logged(env))
+
+
+class TestLastReinforcePerTask(unittest.TestCase):
+    def test_helper_keeps_the_last_record_per_task_and_all_taskless(self):
+        events = [{"event": "reinforce", "task": "a", "notes": ["x", "y"]},
+                  {"event": "context", "task": "a"},
+                  {"event": "reinforce", "task": "b", "notes": []},
+                  {"event": "reinforce", "task": "a", "notes": ["x", "y"], "outcome": "ok"},
+                  {"event": "reinforce", "task": None, "notes": []},
+                  {"event": "reinforce", "notes": ["z"]}]
+        got = graph.last_reinforces(events)
+        self.assertEqual([(e.get("task"), e.get("outcome")) for e in got],
+                         [("b", None), ("a", "ok"), (None, None), (None, None)])
+
+    def test_stats_counts_a_rerun_once(self):
+        ctx = {"event": "context", "task": "a", "notes": ["x", "y"], "core": [], "omitted": [],
+               "agent": "codex"}
+        first = {"event": "reinforce", "task": "a", "notes": ["x", "y"]}
+        rerun = dict(first, outcome="ok")
+        events = [ctx, first, rerun]
+        stats = graph.retrieval_stats(events)
+        self.assertEqual(stats["closure"]["reinforces"], 1)
+        self.assertEqual(stats["closure"]["closed"], 1)
+        declared = graph.declared_breakdown(events)
+        self.assertEqual(declared["total"], 2)
+        self.assertEqual(declared["loaded"], 2)
+
+    def test_last_record_decides_the_notes_of_a_task(self):
+        ctx = {"event": "context", "task": "a", "notes": ["x", "y"], "core": [], "omitted": []}
+        events = [ctx, {"event": "reinforce", "task": "a", "notes": ["x"]},
+                  {"event": "reinforce", "task": "a", "notes": ["y"], "outcome": "fail"}]
+        self.assertEqual(graph.declared_breakdown(events)["total"], 1)
+
+
 class TestDetectProject(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())

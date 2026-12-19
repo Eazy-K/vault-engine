@@ -42,6 +42,7 @@ class TestCodexSubagentLog(unittest.TestCase):
         env = dict(os.environ)
         env.pop("VAULT_HOME", None)
         env.pop("VAULT_DATA", None)
+        env.pop("VAULT_CODEX_DEPTH", None)
         if data:
             env["VAULT_DATA"] = str(self.data)
         return subprocess.run([sys.executable, str(SCRIPT)], input=stdin,
@@ -70,6 +71,17 @@ class TestCodexSubagentLog(unittest.TestCase):
         self.assertEqual(event["last_message_chars"], len("Analysis complete."))
         self.assertNotIn("Analysis", json.dumps(event))  # message text is never logged
         self.assertNotIn("agent_transcript_path", event)
+
+    def test_codex_mode_and_subagent_marker(self):
+        payload = {"session_id": "s1", "agent_id": "def456", "agent_type": "worker-low"}
+        env = dict(os.environ, VAULT_DATA=str(self.data), VAULT_CODEX_DEPTH="1")
+        env.pop("VAULT_HOME", None)
+        subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(payload), text=True,
+                       capture_output=True, env=env)
+        self._run(json.dumps({"session_id": "s2"}))  # nothing marks a subagent: fail-open False
+        wrapped, direct = self._events()
+        self.assertEqual((wrapped["codex_mode"], wrapped["subagent"]), ("wrapped", True))
+        self.assertEqual((direct["codex_mode"], direct["subagent"]), ("direct", False))
 
     def test_missing_optional_fields_are_omitted(self):
         self._run(json.dumps({"session_id": "s1"}))

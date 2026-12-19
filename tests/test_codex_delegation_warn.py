@@ -29,6 +29,7 @@ class TestCodexDelegationWarn(unittest.TestCase):
         self.data = self.tmp / "data"
         self.data.mkdir()
         self.env["VAULT_DATA"] = str(self.data)
+        self.env.pop("VAULT_CODEX_DEPTH", None)
 
     def _run(self, turn_id="turn-1", tool_name="Bash", agent_id=None, event=None,
              tool_input=None):
@@ -177,6 +178,56 @@ class TestCodexDelegationWarn(unittest.TestCase):
         self.assertEqual(events[0]["agent"], "codex")
         self.assertEqual(events[0]["inline_calls"], 8)
         self.assertTrue(events[0]["warned"])
+
+    def test_record_carries_codex_mode_and_subagent_marker(self):
+        self._run()
+        self._run(event="Stop")
+        event = self._events()[-1]
+        self.assertEqual((event["codex_mode"], event["subagent"]), ("direct", False))
+        self.session += "-w"
+        self.env["VAULT_CODEX_DEPTH"] = "1"
+        self._run()
+        self._run(event="Stop")
+        event = self._events()[-1]
+        self.assertEqual((event["codex_mode"], event["subagent"]), ("wrapped", False))
+        self.session += "-z"
+        self.env["VAULT_CODEX_DEPTH"] = "0"
+        self._run()
+        self._run(event="Stop")
+        self.assertEqual(self._events()[-1]["codex_mode"], "direct")
+
+    def test_agent_type_without_agent_id_is_logged_as_subagent(self):
+        # the hook only skips on agent_id / rollout; the marker also honours agent_type
+        payload = {"session_id": self.session, "turn_id": "t9", "tool_name": "Bash",
+                   "tool_input": {}, "agent_type": "worker-low"}
+        subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(payload),
+                       capture_output=True, text=True, env=self.env)
+        payload["hook_event_name"] = "Stop"
+        subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(payload),
+                       capture_output=True, text=True, env=self.env)
+        self.assertIs(self._events()[-1]["subagent"], True)
+
+    def test_would_warn_independent_of_whether_warning_was_emitted(self):
+        # below threshold: no
+        for _ in range(7):
+            self._run()
+        self._run(event="Stop")
+        event = self._events()[-1]
+        self.assertEqual((event["would_warn"], event["warned"]), (False, False))
+        # silent A/B arm: counters meet the condition, nothing was emitted
+        _, events = self._ab_run("silent", calls=10)
+        self.assertEqual((events[-1]["would_warn"], events[-1]["warned"]), (True, False))
+        # warned normally
+        _, events = self._ab_run("warn")
+        self.assertEqual((events[-1]["would_warn"], events[-1]["warned"]), (True, True))
+
+    def test_would_warn_false_when_a_worker_was_spawned_first(self):
+        self._run(turn_id="sp", tool_name="spawn_agent")
+        for _ in range(10):
+            self._run(turn_id="sp")
+        self._run(event="Stop", turn_id="sp")
+        event = self._events()[-1]
+        self.assertEqual((event["spawned"], event["would_warn"], event["warned"]), (1, False, False))
 
     def _rollout(self, payload):
         self.transcript = self.tmp / "rollout.jsonl"
