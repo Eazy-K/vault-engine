@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 import codex_hooks
-import graph
+import onboarding
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -40,7 +40,7 @@ class HistoryEngine(unittest.TestCase):
             self._git("add", "-A")
             self._git("-c", "user.name=t", "-c", "user.email=t@invalid", "-c",
                       "commit.gpgsign=false", "commit", "-qm", "v", "--no-verify")
-        for patch in (mock.patch.object(graph, "ENGINE", self.engine),
+        for patch in (mock.patch.object(onboarding.g, "ENGINE", self.engine),
                       mock.patch.object(codex_hooks, "AGENTS_DIR",
                                         self.engine / "tools" / "codex-agents")):
             patch.start()

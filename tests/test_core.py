@@ -616,7 +616,7 @@ class TestProjectSeedingAndHint(unittest.TestCase):
         fake_hooks = types.SimpleNamespace(
             status=lambda settings_path=None: ("OK", "agent-guard hook installed"))
         fake_onboarding = types.SimpleNamespace(
-            stale_claude_agents=lambda dest_dir: ["worker-low.md"])
+            stale_claude_agents=lambda dest_dir, data_dir=None: ["worker-low.md"])
         output = self._run_context_with_modules(claude_hooks=fake_hooks, onboarding=fake_onboarding)
         self.assertIn("hooks, model or worker settings are out of date on this computer", output)
         self.assertIn("update --all", output)
@@ -633,9 +633,9 @@ class TestProjectSeedingAndHint(unittest.TestCase):
         fake_hooks = types.SimpleNamespace(
             status=lambda settings_path=None: ("OK", "agent-guard hook installed"))
         fake_onboarding = types.SimpleNamespace(
-            stale_claude_agents=lambda d: ["worker-low.md"],
+            stale_claude_agents=lambda d, data_dir=None: ["worker-low.md"],
             edited_claude_agents=real.edited_claude_agents,
-            refreshable_claude_agents=lambda d: [
+            refreshable_claude_agents=lambda d, data_dir=None: [
                 n for n in ["worker-low.md"]
                 if n not in real.edited_claude_agents(d)])
         with mock.patch.object(real, "_shipped_blob_ids", return_value=shipped):
