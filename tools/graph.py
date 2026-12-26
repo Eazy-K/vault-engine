@@ -344,7 +344,7 @@ MAX_SENTENCE_WORDS = 30  # `lint` warns above this (one warning per note; task n
 TASK_STATUSES = ("open", "ready", "in-progress", "review", "blocked", "done")
 EXTENSIONS = ("onboarding", "discovery", "feedback", "move", "rotate", "eval_retrieval", "schema", "update",
               "claude_dirs", "claude_hooks", "codex_hooks", "models", "user_config", "verify_task",
-              "codex_worker", "queue_runner", "uninstall")  # optional modules in tools/
+              "codex_worker", "queue_runner", "uninstall", "decision_memory", "decision_shadow")
 
 
 # --- state-file integrity -------------------------------------------------------
@@ -2398,6 +2398,11 @@ def cmd_query(args, content: bool) -> None:
     task = ""
     if not args.no_log:
         task = ("probe-" if PROBE["on"] else "") + secrets.token_hex(3)
+        shadow = sys.modules.get("decision_shadow")
+        if shadow is not None and not PROBE["on"]:
+            hint = shadow.context_hint(paths, task, graph_cmd)
+            if hint:
+                post.append(hint)
         update = sys.modules.get("update")
         if update is not None:
             hint = update.context_hint(paths)
