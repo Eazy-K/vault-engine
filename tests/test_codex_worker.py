@@ -398,6 +398,25 @@ class CodexWorkerTests(unittest.TestCase):
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
                     codex_profiles.parse_profile(bad)
 
+    def test_fallback_parser_ignores_quotes_in_comments(self):
+        import codex_profiles
+        text = ('# """ and \'\'\' here\nmodel = "a#b"  # """\n'
+                'note = \'#\'  # \'\'\'\nx = """\n# inside\n"""  # "\n'
+                'model_reasoning_effort = "low"\n')
+        with mock.patch.dict(sys.modules, {"tomllib": None}):
+            self.assertEqual(codex_profiles.parse_profile(text),
+                             {"model": "a#b", "model_reasoning_effort": "low"})
+            for bad in ('x = """ # no end\n', 'x = """abc"\n', 'x = "a # b\n'):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    codex_profiles.parse_profile(bad)
+
+    def test_load_profile_tolerates_bom_in_shipped_file(self):
+        shipped = codex_worker.load_profile("worker-low")
+        text = (codex_worker.PROFILE_DIR / "worker-low.toml").read_text(encoding="utf-8")
+        (Path(self._tmp.name) / "worker-low.toml").write_text(text, encoding="utf-8-sig")
+        with mock.patch.object(codex_worker, "PROFILE_DIR", Path(self._tmp.name)):
+            self.assertEqual(codex_worker.load_profile("worker-low"), shipped)
+
     def test_codex_home_matches_user_config(self):
         import codex_profiles
         import user_config

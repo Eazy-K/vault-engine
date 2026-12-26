@@ -157,6 +157,51 @@ class TestInstalledProfiles(unittest.TestCase):
         self.assertIn("only worker-low, worker-medium may", self.reason("worker-foo"))
 
 
+class TestShippedProfileFailures(unittest.TestCase):
+    """A broken codex_profiles.py or shipped toml must not let every spawn pass."""
+
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("agent_guard_failures", SCRIPT)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.mod.AGENTS_DIR = self.agents = Path(tmp.name)
+        for role in ("worker-low", "worker-medium"):
+            self.ship(role)
+
+    def ship(self, role, extra="", encoding="utf-8"):
+        (self.agents / f"{role}.toml").write_text(
+            f'name = "{role}"\nmodel = "gpt-6.1-sol"\n'
+            f'model_reasoning_effort = "low"\n{extra}', encoding=encoding)
+
+    def assert_enforced(self, *roles):
+        profiles = self.mod._profiles()
+        self.assertEqual(set(profiles), set(roles))
+        for args in [{"agent_type": "default"}] + [{"agent_type": r, "model": "x"} for r in roles]:
+            self.assertIsNotNone(self.mod.decide(
+                {"tool_name": "spawn_agent", "tool_input": args}, profiles), args)
+        for role in roles:
+            self.assertIsNone(self.mod.decide(
+                {"tool_name": "spawn_agent",
+                 "tool_input": {"agent_type": role, "model": "gpt-6.1-sol"}}, profiles))
+
+    def test_codex_profiles_cannot_be_loaded(self):
+        with mock.patch.object(self.mod, "_profile_values", side_effect=OSError("gone")):
+            self.assert_enforced("worker-low", "worker-medium")
+
+    def test_invalid_shipped_toml(self):
+        self.ship("worker-low", extra="[oops\n")
+        self.assert_enforced("worker-low", "worker-medium")
+        (self.agents / "worker-low.toml").write_bytes(b"\xff\xfe\x00")
+        self.assert_enforced("worker-medium")
+
+    def test_shipped_toml_with_bom(self):
+        self.ship("worker-low", encoding="utf-8-sig")
+        self.assert_enforced("worker-low", "worker-medium")
+
+
 class TestProfilesRestricted(unittest.TestCase):
     def test_extra_profile_files_are_not_allowed_agent_types(self):
         import importlib.util

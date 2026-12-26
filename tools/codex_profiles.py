@@ -13,7 +13,12 @@ from pathlib import Path
 
 KEYS = ("model", "model_reasoning_effort")
 
-_MULTILINE_RE = re.compile(r'"""(?:\\.|[^\\])*?"""|\'\'\'.*?\'\'\'', re.S)
+# One left-to-right scan, so a quote inside a comment and a # inside a string stay inert.
+_TOKEN_RE = re.compile(
+    r'''(?P<multi>"""(?:\\.|[^\\])*?"""|\'\'\'.*?\'\'\')'''
+    r'''|(?P<open>"""|\'\'\')'''
+    r'''|(?P<quoted>"(?:\\[^\n]|[^"\\\n])*"|\'[^\'\n]*\')'''
+    r'''|(?P<comment>#[^\n]*)''', re.S)
 _QUOTED_RE = re.compile(r'"(?:\\.|[^"\\\n])*"|\'[^\'\n]*\'')
 _LINE_RE = re.compile(r"^(\[{1,2}[^\[\]=]+\]{1,2}|[^=\[\]{}]+=\s*\S.*)$")
 _VALUE_RE = re.compile(r"^\s*(name|model|model_reasoning_effort)\s*=\s*"
@@ -25,16 +30,23 @@ def codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME", "").strip() or Path.home() / ".codex").expanduser()
 
 
+def _flatten(match: re.Match) -> str:
+    """Empty a multi-line string, drop a comment, keep a one-line string."""
+    if match.group("open"):
+        raise ValueError("unterminated multi-line string")
+    if match.group("multi"):
+        return '""'
+    return "" if match.group("comment") else match.group(0)
+
+
 def _parse_minimal(text: str) -> dict:
     """For Python 3.10 (no tomllib): the root string keys the engine uses. Raises ValueError
     on an unterminated string or bracket and on a line that is no TOML statement."""
     out: dict = {}
     depth, root = 0, True
-    flat = _MULTILINE_RE.sub('""', text)
-    if '"""' in flat or "'''" in flat:
-        raise ValueError("unterminated multi-line string")
+    flat = _TOKEN_RE.sub(_flatten, text)
     for line in flat.split("\n"):
-        bare = _QUOTED_RE.sub('""', line).split("#", 1)[0].strip()
+        bare = _QUOTED_RE.sub('""', line).strip()
         if '"' in bare.replace('""', "") or "'" in bare:
             raise ValueError("unterminated string")
         if depth == 0 and bare:

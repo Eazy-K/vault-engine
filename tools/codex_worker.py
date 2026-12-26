@@ -117,7 +117,7 @@ def load_profile(name: str) -> dict:
     developer_instructions (always the shipped tools/codex-agents/<name>.toml)."""
     path = PROFILE_DIR / f"{name}.toml"
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8-sig")
     except OSError as exc:
         raise WorkerError(f"cannot read profile {name}: {exc}")
     try:

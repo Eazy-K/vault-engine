@@ -71,17 +71,30 @@ def _profile_values():
 
 def _profiles() -> dict[str, tuple[str, str]]:
     """Map role -> effective (model, reasoning effort) for the configured worker roles
-    that have a shipped profile."""
+    that have a shipped profile. Shipped values are read line by line here, so the role
+    checks survive a broken codex_profiles.py or TOML; one bad file drops only its role."""
     found: dict[str, tuple[str, str]] = {}
-    shared = _profile_values()
+    try:
+        shared = _profile_values()
+    except Exception:
+        shared = None
     for role in _worker_roles():
-        path = AGENTS_DIR / f"{role}.toml"
-        if not path.is_file():
+        try:
+            values: dict[str, str] = {}
+            text = (AGENTS_DIR / f"{role}.toml").read_text(encoding="utf-8-sig")
+            for line in text.splitlines():
+                match = re.match(r'^(name|model|model_reasoning_effort)\s*=\s*"([^"]*)"\s*$', line)
+                if match and match.group(1) not in values:
+                    values[match.group(1)] = match.group(2)
+            if not {"name", "model", "model_reasoning_effort"} <= values.keys():
+                continue
+        except Exception:
             continue
-        values = shared.parse_profile(path.read_text(encoding="utf-8"))
-        if {"name", "model", "model_reasoning_effort"} <= values.keys():
+        try:
             values = shared.effective(role, values)
-            found[role] = (values["model"], values["model_reasoning_effort"])
+        except Exception:
+            pass  # shipped values only
+        found[role] = (values["model"], values["model_reasoning_effort"])
     return found
 
 
