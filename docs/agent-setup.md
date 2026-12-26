@@ -389,9 +389,10 @@ End with a short, plain-language summary covering:
   2. Delete the engine's worker files. In every Claude config dir: the agent files
      `agents/worker-advisor.md`, `worker-design.md`, `worker-design-verify.md`,
      `worker-low.md`, `worker-medium.md`, `worker-verify.md`, `worker-viewer.md` (and an old
-     `worker-codex.md`), and the skill folder `skills/codex-worker/`; rename a `worker-*.md.bak`
-     back if `setup` in a terminal made one. In `~/.codex/agents/`: `worker-low.toml`,
-     `worker-medium.toml`, `worker-viewer.toml`. (Full install only.)
+     `worker-codex.md`), and the skill folders `skills/codex-worker/` and `skills/codex/`; rename a
+     `worker-*.md.bak` or `SKILL.md.bak` back if `setup` made one. In `~/.codex/agents/`:
+     `worker-low.toml`, `worker-medium.toml`, `worker-viewer.toml`; in `~/.codex/`: the skill
+     folder `skills/claude/`. (Full install only.)
   3. If `user-config --install` (or `update --all`) was run, undo what it wrote. In
      `~/.codex/config.toml` (the user's own file: never delete it): the block between
      `# vault-engine:begin` and `# vault-engine:end` inside `developer_instructions`; if only
@@ -861,6 +862,15 @@ the profile, and the profile's `developer_instructions` are passed with `-c deve
 (worktree, branch, commit rule, acceptance command, STATUS block), and the profile text says those wrapper rules win. Each run
 appends one `codex_exec` event (token totals, turns, exit code, `profile`, `agent_type: codex-worker`) to `usage.log`, so Codex usage
 survives the handback. The verifier stays `worker-verify`.
+
+### Peer skills (`codex` for Claude Code, `claude` for Codex)
+
+`tools/claude-skills/codex/SKILL.md` and `tools/codex-skills/claude/SKILL.md` let either agent work with the other as a peer
+in four styles (partner, debate, independent eye, free run); they are not for code tasks with an acceptance command, which go
+through `codex-worker`. `update --all` (or `setup`) copies `codex` to `~/.claude/skills/codex/`; if a skill of that name that
+was never shipped is already there (your own, or edited), it is copied to `SKILL.md.bak` before it is overwritten.
+`codex-hooks --install` (and `update --all`) copies `claude` to `<CODEX_HOME>/skills/claude/`, next to the worker profiles:
+an edited copy is kept, `doctor` reports a missing or outdated one, and the memory profile does not install it.
 
 Which model each role (orchestrator, worker-low, worker-medium, worker-verify, worker-design,
 worker-design-verify, worker-viewer, worker-advisor) uses is one config, not eight: `python tools/graph.py models` shows it (plus whether `settings.json` and
