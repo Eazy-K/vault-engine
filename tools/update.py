@@ -600,8 +600,7 @@ def _codex_agents_step(engine: Path, data: Path, args) -> None:
     Customized files are kept. Same consent rules as the Claude files: --yes alone
     never writes; an interactive yes or --agents does. Only runs when the Codex
     agents dir already holds a shipped worker, and only writes worker and skill files
-    (never
-    hooks.json: that stays with `codex-hooks --install`)."""
+    (never hooks.json: that stays with `codex-hooks --install`)."""
     codex_hooks = sys.modules.get("codex_hooks")
     if codex_hooks is None or not (engine / "tools" / "codex-agents").is_dir():
         return

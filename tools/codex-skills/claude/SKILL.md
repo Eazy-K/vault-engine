@@ -43,13 +43,13 @@ Take it from the user's words. If they are not clear, choose from the task and s
 Write the request to a file and run this in the folder Claude should work in. It needs network access and the user's Claude login, so run it outside the sandbox (ask for escalated permission):
 
 ```
-claude -p --output-format json <flags> < request.md > answer.json
+claude -p --model opus --output-format json <flags> < request.md > answer.json
 ```
 
 - Debate: `--tools "Read,Grep,Glob"`. Independent eye: the same, plus `--safe-mode`.
 - Partner and free run: `--permission-mode acceptEdits`. Add `--allowedTools "Bash"` only when it has to run programs.
 - Must not see the vault: also `--safe-mode`, which leaves out instruction files, skills and hooks.
 - Next round: `--resume <session_id>` with the `session_id` from `answer.json`, and the same flags again.
-- Model: the user's Claude default. Add `--model <model>` only when the user names one.
+- Model: `opus`, unless the user names another one. The account default can be a model that needs extra credits, and then the call fails.
 - Claude cannot hear sound and sees video only as still frames. Give it frames and a transcript.
 - "Failed to authenticate" in the answer: tell the user to run `claude auth login`. Do not try to sign in yourself.

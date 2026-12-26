@@ -47,7 +47,8 @@ codex exec -s <sandbox> --skip-git-repo-check --json -o answer.md - < request.md
 ```
 
 - Partner, free run and independent eye: `-s workspace-write` (it has to extract frames or sound itself). Debate: `-s read-only`.
-- Next round: take `thread_id` from the first line of `events.jsonl`, then `codex exec resume <thread_id> -c sandbox_mode=<sandbox> -c approval_policy=never --skip-git-repo-check --json -o answer2.md - < request2.md`. Keep both `-c` flags: without `approval_policy=never` a resumed read-only session can still write files.
+- Must not see the vault, and every independent eye: add `--ignore-rules -c developer_instructions= -c sandbox_workspace_write.writable_roots=[]`. An empty folder is not enough: the user's Codex config can bring vault instructions with it and open the vault folder for writing.
+- Next round: take `thread_id` from the first line of `events.jsonl`, then `codex exec resume <thread_id> -c sandbox_mode=<sandbox> -c approval_policy=never --skip-git-repo-check --json -o answer2.md - < request2.md`. Keep both `-c` flags: without `approval_policy=never` a resumed read-only session can still write files. Repeat the vault flags too if the first round had them.
 - Open-ended work can take many minutes. Give it a long timeout; a killed run leaves `answer.md` empty.
 - One call at a time per session. Wait for a round to end before you resume it.
 - Model: the user's Codex default. Add `-m <model>` only when the user names one.
