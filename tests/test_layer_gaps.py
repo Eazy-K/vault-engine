@@ -223,6 +223,9 @@ class TestEditedWorkerFiles(DoctorBase):
         home.mkdir(parents=True)
         for src in codex_hooks.AGENTS_DIR.glob("worker-*.toml"):
             shutil.copy2(src, home / src.name)
+        for src, target in codex_hooks.skill_files(home):
+            target.parent.mkdir(parents=True)
+            shutil.copy2(src, target)
         edited = home / "worker-low.toml"
         edited.write_text("my own\n", encoding="utf-8")
         with mock.patch.object(onboarding, "_shipped_blob_ids", return_value=set()):

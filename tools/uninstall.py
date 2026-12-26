@@ -260,12 +260,15 @@ def plan_claude_files(claude_dir: Path, kept: list[str]) -> list[Plan]:
 def plan_codex_workers(home: Path, kept: list[str]) -> list[Plan]:
     plans = []
     agents = home / "agents"
-    for source in sorted(xh.AGENTS_DIR.glob("worker-*.toml")):
-        target = agents / source.name
+    files = [(source, agents / source.name, "Codex worker file", [agents])
+             for source in sorted(xh.AGENTS_DIR.glob("worker-*.toml"))]
+    files += [(source, target, "Codex skill", [target.parent, target.parent.parent])
+              for source, target in xh.skill_files(agents)]
+    for source, target, label, folders in files:
         state = xh._agent_state(source, target)
         if state in ("same", "old"):
-            plans.append(Plan(target, ["Codex worker file"], None, delete=True, backup=False,
-                              cleanup_dirs=[agents]))
+            plans.append(Plan(target, [label], None, delete=True, backup=False,
+                              cleanup_dirs=folders))
         elif state == "custom":
             kept.append(f"{target}: edited by you; delete it by hand if you no longer want it")
     return plans
@@ -302,7 +305,8 @@ def _manual_notes(paths: g.Paths | None, claude_dirs_: list[Path], home: Path | 
     """Things uninstall never touches, listed when they are present."""
     notes = []
     for cdir in claude_dirs_:
-        for bak in sorted(cdir.glob("*.bak*")) + sorted((cdir / "agents").glob("*.bak*")):
+        for bak in (sorted(cdir.glob("*.bak*")) + sorted((cdir / "agents").glob("*.bak*"))
+                    + sorted((cdir / "skills").glob("*/*.bak*"))):
             notes.append(f"backup file {bak}: delete it by hand when you no longer need it")
         settings, _ = _load_object(cdir / "settings.json")
         src = uc.resolve_source(paths, uc.SETTINGS_SRC) if paths else None

@@ -595,19 +595,19 @@ def _claude_agents_step(engine: Path, data: Path, args) -> None:
 
 
 def _codex_agents_step(engine: Path, data: Path, args) -> None:
-    """Offers to refresh <CODEX_HOME>/agents/worker-*.toml that are missing or an
-    unedited earlier shipped version (see codex_hooks.refreshable_workers).
+    """Offers to refresh <CODEX_HOME>/agents/worker-*.toml and the Codex skills that are
+    missing or an unedited earlier shipped version (see codex_hooks.refreshable_workers).
     Customized files are kept. Same consent rules as the Claude files: --yes alone
     never writes; an interactive yes or --agents does. Only runs when the Codex
-    agents dir already holds a shipped worker, and only writes worker files (never
-    hooks.json: that stays with `codex-hooks --install`)."""
+    agents dir already holds a shipped worker, and only writes worker and skill files
+    (never hooks.json: that stays with `codex-hooks --install`)."""
     codex_hooks = sys.modules.get("codex_hooks")
     if codex_hooks is None or not (engine / "tools" / "codex-agents").is_dir():
         return
     stale = codex_hooks.refreshable_workers()
     if not stale:
         return
-    print(f"\nCodex worker files are missing or out of date: {', '.join(stale)}")
+    print(f"\nCodex worker or skill files are missing or out of date: {', '.join(stale)}")
     refresh = _consent(args, "agents")
     if not refresh and not args.yes and g.stdin_is_interactive():
         try:

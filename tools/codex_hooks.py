@@ -25,6 +25,9 @@ from user_config import codex_home
 
 HOOKS_DIR = g.ENGINE / "tools" / "codex-hooks"
 AGENTS_DIR = g.ENGINE / "tools" / "codex-agents"
+# Codex skills (<name>/SKILL.md): an orchestration piece, installed, refreshed and
+# removed together with the worker profiles, into the `skills` folder next to `agents`.
+SKILLS_DIR = g.ENGINE / "tools" / "codex-skills"
 # Codex 0.159 "code mode" exposes one top-level `exec` tool whose script calls
 # tools.exec_command / tools.apply_patch; PostToolUse fires per inner call (as
 # "Bash"/"apply_patch"), so `exec` itself is deliberately NOT matched (it would
@@ -161,35 +164,55 @@ def _agent_state(source: Path, target: Path) -> str:
     if current == source.read_bytes().replace(b"\r\n", b"\n"):
         return "same"
     import onboarding  # lazy: shares Claude's git-history check for earlier shipped versions
-    rel = f"tools/codex-agents/{source.name}"
+    rel = (f"tools/codex-skills/{source.parent.name}/{source.name}" if source.name == "SKILL.md"
+           else f"tools/codex-agents/{source.name}")
     return "old" if onboarding._blob_id(current) in onboarding._shipped_blob_ids(rel) else "custom"
 
 
+def _worker_files(agents_dir: Path) -> list[tuple[Path, Path]]:
+    return [(p, agents_dir / p.name) for p in sorted(AGENTS_DIR.glob("worker-*.toml"))]
+
+
+def skill_files(agents_dir: Path) -> list[tuple[Path, Path]]:
+    """(source, target) per shipped Codex skill. The target is in the `skills` folder
+    next to agents_dir, so by default <CODEX_HOME>/skills/<name>/SKILL.md."""
+    return [(p, agents_dir.parent / "skills" / p.parent.name / p.name)
+            for p in sorted(SKILLS_DIR.glob("*/SKILL.md"))]
+
+
+def _label(source: Path) -> str:
+    return f"skill {source.parent.name}" if source.name == "SKILL.md" else source.name
+
+
+def _kind(path: Path) -> str:
+    return "skill" if path.name == "SKILL.md" else "worker"
+
+
 def refreshable_workers(agents_dir: Path | None = None) -> list[str]:
-    """Names of shipped worker profiles that `update` may write: missing, or an
-    unedited earlier shipped version. Empty unless the agents dir already holds at
-    least one shipped worker (Codex counts as set up for workers only then);
-    customized files are never listed."""
+    """Names of shipped worker profiles and skills ("skill <name>") that `update` may
+    write: missing, or an unedited earlier shipped version. Empty unless the agents dir
+    already holds at least one shipped worker (Codex counts as set up for workers only
+    then); customized files are never listed."""
     agents_dir = agents_dir or (codex_home() / "agents")
-    states = {p.name: _agent_state(p, agents_dir / p.name)
-              for p in sorted(AGENTS_DIR.glob("worker-*.toml"))}
-    if all(st == "missing" for st in states.values()):
+    workers = [(s, _agent_state(s, t)) for s, t in _worker_files(agents_dir)]
+    if all(st == "missing" for _s, st in workers):
         return []
-    return [name for name, st in states.items() if st in ("missing", "old")]
+    states = workers + [(s, _agent_state(s, t)) for s, t in skill_files(agents_dir)]
+    return [_label(s) for s, st in states if st in ("missing", "old")]
 
 
 def _install_agents(agents_dir: Path) -> tuple[list[Path], list[Path], list[Path]]:
     installed, skipped, updated = [], [], []
     agents_dir.mkdir(parents=True, exist_ok=True)
-    for source in sorted(AGENTS_DIR.glob("worker-*.toml")):
-        target = agents_dir / source.name
+    for source, target in _worker_files(agents_dir) + skill_files(agents_dir):
         state = _agent_state(source, target)
         if state == "same":
             continue
         if state == "custom":
-            # Do not replace locally edited profiles: the user may have customized them.
+            # Do not replace locally edited files: the user may have customized them.
             skipped.append(target)
             continue
+        target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(source.read_bytes())
         (updated if state == "old" else installed).append(target)
     return installed, skipped, updated
@@ -223,24 +246,23 @@ def cmd_codex_hooks(args: argparse.Namespace) -> None:
         if settings is None:
             sys.exit(f"codex-hooks: refusing to replace invalid JSON in {hooks_path}")
         merged, hooks_changed = merge(settings, MEMORY_HOOK_LIST if memory_mode else None)
-    agent_sources = [] if memory_mode else sorted(AGENTS_DIR.glob("worker-*.toml"))
-    missing_agents = [p for p in agent_sources if not (agents_dir / p.name).exists()]
-    states = {p: _agent_state(p, agents_dir / p.name) for p in agent_sources}
-    old_agents = [p for p, st in states.items() if st == "old"]
-    custom_agents = [p for p, st in states.items() if st == "custom"]
+    files = [] if memory_mode else _worker_files(agents_dir) + skill_files(agents_dir)
+    states = {s: _agent_state(s, target) for s, target in files}
+    pending = {state: [s for s, st in states.items() if st == state]
+               for state in ("missing", "old", "custom")}
 
     if not args.install:
-        if not hooks_changed and not missing_agents and not old_agents \
-                and not custom_agents:
+        if not hooks_changed and not any(pending.values()):
             print(f"up to date: {hooks_path}; worker profiles: {agents_dir}")
         else:
             print(f"would update: {hooks_path}" if hooks_changed else f"hooks up to date: {hooks_path}")
-            if missing_agents:
-                print("  install workers: " + ", ".join(p.name for p in missing_agents))
-            if old_agents:
-                print("  update unedited workers: " + ", ".join(p.name for p in old_agents))
-            if custom_agents:
-                print("  keep customized workers: " + ", ".join(p.name for p in custom_agents))
+            for state, verb in (("missing", "install"), ("old", "update unedited"),
+                                ("custom", "keep customized")):
+                for kind in ("worker", "skill"):
+                    sources = [s for s in pending[state] if _kind(s) == kind]
+                    if sources:
+                        names = [s.name if kind == "worker" else s.parent.name for s in sources]
+                        print(f"  {verb} {kind}s: {', '.join(names)}")
             print("(dry run: pass --install to write missing or managed files)")
         return
 
@@ -259,15 +281,16 @@ def cmd_codex_hooks(args: argparse.Namespace) -> None:
     else:
         print(f"  hooks up to date: {hooks_path}")
     if memory_mode:
-        print("  profile memory: only the vault-pointer hook is installed (no worker profiles)")
+        print("  profile memory: only the vault-pointer hook is installed "
+              "(no worker profiles or skills)")
         return
     installed, skipped, updated = _install_agents(agents_dir)
     for path in installed:
-        print(f"  installed worker: {path}")
+        print(f"  installed {_kind(path)}: {path}")
     for path in updated:
-        print(f"  updated worker: {path}")
+        print(f"  updated {_kind(path)}: {path}")
     for path in skipped:
-        print(f"  kept customized worker: {path}")
+        print(f"  kept customized {_kind(path)}: {path}")
 
 
 def leftovers(hooks_path: Path | None = None, agents_dir: Path | None = None
@@ -481,20 +504,28 @@ def model_status(config_path: Path | None = None) -> tuple[str, str]:
                    f"({model}, {effort}); preferred-model drift is not checked")
 
 
+def skill_leftovers(agents_dir: Path | None = None) -> list[str]:
+    """Names of shipped Codex skills still installed. Only shipped versions count: a
+    skill of the same name that the user wrote or edited is theirs."""
+    agents_dir = agents_dir or (codex_home() / "agents")
+    return [source.parent.name for source, target in skill_files(agents_dir)
+            if _agent_state(source, target) in ("same", "old")]
+
+
 def workers_status(agents_dir: Path | None = None) -> tuple[str, str]:
     agents_dir = agents_dir or (codex_home() / "agents")
-    expected = sorted(AGENTS_DIR.glob("worker-*.toml"))
+    expected = _worker_files(agents_dir) + skill_files(agents_dir)
     if not expected:
         return "OK", "no Codex worker profiles are shipped"
     stale, edited = [], []
-    for source in expected:
-        state = _agent_state(source, agents_dir / source.name)  # same test the updater uses
+    for source, target in expected:
+        state = _agent_state(source, target)  # same test the updater uses
         if state == "missing":
-            stale.append(f"{source.name} missing")
+            stale.append(f"{_label(source)} missing")
         elif state == "old":
-            stale.append(f"{source.name} differs")
+            stale.append(f"{_label(source)} differs")
         elif state == "custom":
-            edited.append(source.name)
+            edited.append(_label(source))
     if stale:
         extra = (f"; also edited by you and kept by update: {', '.join(edited)}" if edited else "")
         return "WARN", (f"Codex worker profiles missing or out of date in {agents_dir}: "
@@ -902,7 +933,7 @@ def _probe_in(work: Path, tmp: str, executable: str, version: str | None, trust:
 
 
 def register(sub: argparse._SubParsersAction) -> None:
-    parser = sub.add_parser("codex-hooks", help="install Codex context/delegation hooks and worker profiles")
+    parser = sub.add_parser("codex-hooks", help="install Codex context/delegation hooks, worker profiles and skills")
     parser.add_argument("--probe-deny", action="store_true",
                         help="run one throwaway `codex exec` to test whether a PreToolUse deny "
                              "is enforced, and record the Codex version tested")
@@ -910,9 +941,9 @@ def register(sub: argparse._SubParsersAction) -> None:
                         help="record the current Codex version as acknowledged (deny unverified) "
                              "without running the probe, to dismiss the doctor INFO line")
     parser.add_argument("--install", action="store_true",
-                        help="write hooks.json and missing worker profiles (default: dry run)")
+                        help="write hooks.json and missing worker profiles and skills (default: dry run)")
     parser.add_argument("--agents-only", action="store_true",
-                        help="leave hooks.json alone and only install/update worker profiles")
+                        help="leave hooks.json alone and only install/update worker profiles and skills")
     parser.add_argument("--force", action="store_true",
                         help="let --install run even when the vault is on the memory profile")
     parser.add_argument("--hooks", help="hooks.json path (default: <CODEX_HOME>/hooks.json)")

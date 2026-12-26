@@ -718,7 +718,9 @@ def stale_claude_skills(claude_dir: Path | None = None) -> list[str]:
 
 def _setup_skills_in(claude_dir: Path) -> None:
     """Copy tools/claude-skills/<name>/SKILL.md to <claude_dir>/skills/<name>/ (the
-    engine owns these skill names; the file is overwritten when it differs)."""
+    engine owns these skill names; the file is overwritten when it differs). A file that
+    was never shipped (the user's own skill of that name, or edited) is copied to a
+    .bak first."""
     stale = stale_claude_skills(claude_dir)
     for src in _skill_sources():
         dest = claude_dir / "skills" / src.parent.name / "SKILL.md"
@@ -726,6 +728,11 @@ def _setup_skills_in(claude_dir: Path) -> None:
             print(f"  unchanged: {dest}")
             continue
         existed = dest.exists()
+        if existed and _blob_id(dest.read_bytes()) not in _shipped_blob_ids(
+                f"tools/claude-skills/{src.parent.name}/SKILL.md"):
+            backup = _backup_path(dest)
+            shutil.copy2(dest, backup)
+            print(f"  backup (your own or edited skill): {backup}")
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(_lf_bytes(src))
         print(f"  {'updated' if existed else 'copied'}: {dest}")
@@ -1387,8 +1394,11 @@ def _memory_leftovers(data: Path | None, claude_hooks, codex_hooks) -> list[str]
         agents = [n for n in shipped if (claude_dir / "agents" / n).is_file()]
         if agents:
             lines.append(f"Claude worker agents in {claude_dir / 'agents'}: {', '.join(agents)}")
+        # Only shipped versions count: a skill of the same name the user wrote is theirs.
         skills = [src.parent.name for src in _skill_sources()
-                  if (claude_dir / "skills" / src.parent.name / "SKILL.md").is_file()]
+                  if (dest := claude_dir / "skills" / src.parent.name / "SKILL.md").is_file()
+                  and (_lf_bytes(dest) == _lf_bytes(src) or _blob_id(dest.read_bytes())
+                       in _shipped_blob_ids(f"tools/claude-skills/{src.parent.name}/SKILL.md"))]
         if skills:
             lines.append(f"Claude skill in {claude_dir / 'skills'}: {', '.join(skills)}")
     if codex_hooks is not None and codex_hooks.codex_home().is_dir():
@@ -1398,6 +1408,9 @@ def _memory_leftovers(data: Path | None, claude_hooks, codex_hooks) -> list[str]
             lines.append(f"Codex hooks in {home / 'hooks.json'}: {', '.join(hooks)}")
         if workers:
             lines.append(f"Codex worker files in {home / 'agents'}: {', '.join(workers)}")
+        skills = codex_hooks.skill_leftovers(home / "agents")
+        if skills:
+            lines.append(f"Codex skill in {home / 'skills'}: {', '.join(skills)}")
     return lines
 
 
