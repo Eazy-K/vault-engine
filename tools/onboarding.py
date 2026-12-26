@@ -1394,8 +1394,11 @@ def _memory_leftovers(data: Path | None, claude_hooks, codex_hooks) -> list[str]
         agents = [n for n in shipped if (claude_dir / "agents" / n).is_file()]
         if agents:
             lines.append(f"Claude worker agents in {claude_dir / 'agents'}: {', '.join(agents)}")
+        # Only shipped versions count: a skill of the same name the user wrote is theirs.
         skills = [src.parent.name for src in _skill_sources()
-                  if (claude_dir / "skills" / src.parent.name / "SKILL.md").is_file()]
+                  if (dest := claude_dir / "skills" / src.parent.name / "SKILL.md").is_file()
+                  and (_lf_bytes(dest) == _lf_bytes(src) or _blob_id(dest.read_bytes())
+                       in _shipped_blob_ids(f"tools/claude-skills/{src.parent.name}/SKILL.md"))]
         if skills:
             lines.append(f"Claude skill in {claude_dir / 'skills'}: {', '.join(skills)}")
     if codex_hooks is not None and codex_hooks.codex_home().is_dir():

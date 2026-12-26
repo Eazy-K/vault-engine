@@ -155,6 +155,18 @@ class ClaudeSkillBackup(Base):
         self.assertEqual(dest.read_bytes(), onboarding._lf_bytes(
             TOOLS_DIR / "claude-skills" / "codex" / "SKILL.md"))
 
+    def test_own_skill_is_not_an_engine_leftover(self):
+        dest = self.claude / "skills" / "codex" / "SKILL.md"
+        dest.parent.mkdir(parents=True)
+        sources = [(self.claude, "test")]
+        with mock.patch.object(onboarding.claude_dirs, "sources", lambda _data: sources):
+            dest.write_text("my own codex skill", encoding="utf-8")
+            self.assertEqual(onboarding._memory_leftovers(self.data, None, None), [])
+            dest.write_bytes((TOOLS_DIR / "claude-skills" / "codex" / "SKILL.md").read_bytes())
+            lines = onboarding._memory_leftovers(self.data, None, None)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].endswith(": codex"), lines[0])
+
     def test_shipped_version_needs_no_backup(self):
         dest = self.claude / "skills" / "codex" / "SKILL.md"
         dest.parent.mkdir(parents=True)
