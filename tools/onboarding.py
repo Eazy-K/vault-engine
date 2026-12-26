@@ -1398,6 +1398,9 @@ def _memory_leftovers(data: Path | None, claude_hooks, codex_hooks) -> list[str]
             lines.append(f"Codex hooks in {home / 'hooks.json'}: {', '.join(hooks)}")
         if workers:
             lines.append(f"Codex worker files in {home / 'agents'}: {', '.join(workers)}")
+        skills = codex_hooks.skill_leftovers(home / "agents")
+        if skills:
+            lines.append(f"Codex skill in {home / 'skills'}: {', '.join(skills)}")
     return lines
 
 

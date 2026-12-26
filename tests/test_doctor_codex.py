@@ -50,10 +50,13 @@ class TestDoctorCodex(unittest.TestCase):
             shutil.copy(src, self.home / "agents" / src.name)
         hooks, _ = codex_hooks.merge({})
         (self.home / "hooks.json").write_text(json.dumps(hooks), encoding="utf-8")
-        skill = onboarding._skill_sources()[0]
-        dest = self.claude / "skills" / skill.parent.name / "SKILL.md"
-        dest.parent.mkdir(parents=True)
-        shutil.copy(skill, dest)
+        for skill in onboarding._skill_sources():
+            dest = self.claude / "skills" / skill.parent.name / "SKILL.md"
+            dest.parent.mkdir(parents=True)
+            shutil.copy(skill, dest)
+        for skill, dest in codex_hooks.skill_files(self.home / "agents"):
+            dest.parent.mkdir(parents=True)
+            shutil.copy(skill, dest)
 
     def _all(self):
         lines = [codex_hooks.hooks_status(self.home / "hooks.json"),

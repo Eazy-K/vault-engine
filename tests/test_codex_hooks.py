@@ -226,6 +226,7 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(codex_hooks.refreshable_workers(self.agents), [])
         shipped = sorted(codex_hooks.AGENTS_DIR.glob("worker-*.toml"))
         custom = codex_hooks.AGENTS_DIR / "worker-medium.toml"
+        _add_skills(self.agents)
         for src in shipped:
             if src != custom:
                 (self.agents / src.name).write_bytes(src.read_bytes())
@@ -248,6 +249,12 @@ class TestInstall(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self._run(True)
         self.assertEqual(self.hooks.read_text(encoding="utf-8"), "{broken")
+
+
+def _add_skills(agents: Path) -> None:
+    for source, target in codex_hooks.skill_files(agents):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(source.read_bytes())
 
 
 class TestStatus(unittest.TestCase):
@@ -300,6 +307,7 @@ class TestStatus(unittest.TestCase):
         agents.mkdir()
         for src in codex_hooks.AGENTS_DIR.glob("worker-*.toml"):
             (agents / src.name).write_bytes(src.read_bytes())
+        _add_skills(agents)
         self.assertEqual(codex_hooks.workers_status(agents)[0], "OK")
         (agents / "worker-low.toml").write_text("custom", encoding="utf-8")
         self.assertEqual(codex_hooks.workers_status(agents)[0], "INFO")
