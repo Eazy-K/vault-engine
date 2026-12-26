@@ -232,7 +232,7 @@ to `~/.claude/CLAUDE.md` for Claude Code, if the user wants Claude to find the v
 folder. `update --all` removes the line an older `--user-level` wrote into
 `~/.codex/AGENTS.md` when it matches exactly; a different line is left alone and `doctor` warns.
 
-Codex orchestrator parity (`tools/codex-hooks/`, `tools/codex-agents/`, `tools/codex_hooks.py` and the parity list) is kept and installable and follows the same gate as the Claude hooks (`tools/orch_gate.py`: install profile, `VAULT_ORCH` and the folder scope in `docs/commands.md`, "Which folders get the orchestration layer"); no new Codex-only features since 2026-11-08. Codex runs as a worker under the Claude orchestrator (ADR 0014 in the user's vault).
+Codex orchestrator parity (`tools/codex-hooks/`, `tools/codex-agents/`, `tools/codex_hooks.py` and the parity list) is kept and installable and follows the same gate as the Claude hooks (`tools/orch_gate.py`: install profile, `VAULT_ORCH` and the folder scope in `docs/commands.md`, "Which folders get the orchestration layer"); no new Codex-only features since 2026-11-08. Codex started by `codex-worker` runs as a worker under the Claude orchestrator; a session the user opens directly is a free agent, and Claude and Codex can call each other as peers through the `codex` and `claude` skills.
 
 `--yes` means `setup` asks nothing itself, so ask the user before this step (it changes
 environment variables). On Windows it saves them with `setx`, which only takes effect in a
