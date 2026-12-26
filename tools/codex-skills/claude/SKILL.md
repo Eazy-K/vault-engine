@@ -26,7 +26,7 @@ Take it from the user's words. If they are not clear, choose from the task and s
 
 **4. Free run** ("özgür bırak", "vault'u görmesin", "direkt ona yaptır", "let it do it alone")
 - Pass on the user's request as it is. Add no tool, method or format of your own.
-- If it must not see the vault, run it in a new empty folder outside every project folder.
+- If it must not see the vault, run it in a new empty folder outside every project folder and add to the request: "Work only in this folder. Do not list or read other folders." The folder alone does not stop it from looking around.
 - Do not interrupt or correct it midway. Bring the user the first complete result.
 
 ## In every style

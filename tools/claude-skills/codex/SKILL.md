@@ -26,7 +26,7 @@ Take it from the user's words. If they are not clear, choose from the task and s
 
 **4. Free run** ("özgür bırak", "vault'u görmesin", "direkt ona yaptır", "let it do it alone")
 - Pass on the user's request as it is. Add no tool, method or format of your own.
-- If it must not see the vault, run it in a new empty folder outside every project folder.
+- If it must not see the vault, run it in a new empty folder outside every project folder and add to the request: "Work only in this folder. Do not list or read other folders." The folder alone does not stop it from looking around.
 - Do not interrupt or correct it midway. Bring the user the first complete result.
 
 ## In every style
@@ -48,6 +48,7 @@ codex exec -s <sandbox> --skip-git-repo-check --json -o answer.md - < request.md
 
 - Partner, free run and independent eye: `-s workspace-write` (it has to extract frames or sound itself). Debate: `-s read-only`.
 - Next round: take `thread_id` from the first line of `events.jsonl`, then `codex exec resume <thread_id> -c sandbox_mode=<sandbox> -c approval_policy=never --skip-git-repo-check --json -o answer2.md - < request2.md`. Keep both `-c` flags: without `approval_policy=never` a resumed read-only session can still write files.
+- Open-ended work can take many minutes. Give it a long timeout; a killed run leaves `answer.md` empty.
 - One call at a time per session. Wait for a round to end before you resume it.
 - Model: the user's Codex default. Add `-m <model>` only when the user names one.
 - Codex may be able to watch video and hear sound directly. Ask it to, instead of describing the clip.
