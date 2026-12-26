@@ -9,7 +9,7 @@ Commands are written as `python tools/graph.py <command>` from the engine folder
 - Install and connect: [Setup](#setup) (`init`, `setup`, `onboard`, `doctor`, `doctor --live`), [Switching to memory](#switching-to-memory) (`init --profile memory`, `uninstall`), [Machine name](#machine-name) (`machine`)
 - Orchestration scope: [Which folders get the orchestration layer](#which-folders-get-the-orchestration-layer) (`in_scope`, `machine --project-root`, `machine --map`)
 - Projects: [Project discovery](#project-discovery) (`projects`), [Project recognition](#project-recognition) (`machine --project-root`, `--project`, `--no-project`), [Project map](#project-map-folder-to-project) (`machine --map`, `--unmap`)
-- Notes: [Status note rotation](#status-note-rotation) (`rotate`)
+- Notes: [Status note rotation](#status-note-rotation) (`rotate`), [Decision evidence](#decision-evidence) (`decisions`), [Prospective decisions](#prospective-decisions) (`shadow`)
 - Tasks: [Tasks](#tasks) (`tasks --status`, `lint`), [Task verification](#task-verification) (`verify`)
 - Retrieval quality: [Retrieval evaluation](#retrieval-evaluation) (`eval`)
 - Several computers: [Updating another computer](#updating-another-computer) (`update --all`)
@@ -118,6 +118,69 @@ The `models` command also sets the verifier: `--worker-verify <model>` and `--wo
 Each run writes one `queue_run` event to `usage.log` (task, project, outcome `pr`|`blocked`|`empty`|`refused`, duration_s, turns, tokens, usd, reason, pr); `stats` summarizes them under "queue runs". `--dry-run` prints the pick, plan and argv and changes nothing. `--print-schedule` prints a Windows `schtasks /Create` command and a cron line for a daily scheduled run (default 02:00) with `VAULT_DATA` set, and installs nothing; the OS scheduler is used so the permission mode is passed by flag on every run and cannot fall back to Manual. The schtasks `/TR` value (`cmd /c set "VAULT_DATA=..."&& "<python>" -I "<script>" run`) must not exceed 261 characters; a longer one makes `--print-schedule` fail with an error asking for a shorter engine or data path. The acceptance command is handed to the shell as one string (`cmd.exe` on Windows, `sh` elsewhere, as in `codex-worker`), so write it to work in both (`&&`, double quotes); child processes get no stdin. The worktree folder `.claude/worktrees/` is added to the project's local `.git/info/exclude`, so the main checkout stays clean.
 
 The tests in `tests/test_queue_runner_boundaries.py` run the outside boundaries for real (shell, local git with a bare origin, Windows or POSIX command-line parsing of the schedule line, an end-to-end run); only `claude` and `gh` are fake scripts. The `claude -p` output contract is pinned by three recorded files in `tests/fixtures/claude_p/` (`success.json`, `error_max_turns.json`, `error_max_budget_usd.json`) taken from real runs with `session_id`, `uuid` and `credential_expires_at` removed. To regenerate them (about 0.3 USD at list price; `--max-turns` is not listed in `claude --help` but is accepted), run each command once from an empty temp folder and save stdout: `claude -p "Reply with the single word: ok" --output-format json` (exit 0), `claude -p "Use a tool to list the files in the current directory, then answer." --max-turns 1 --output-format json` (exit 1), `claude -p "Reply with the single word: ok" --max-budget-usd 0.0001 --output-format json` (exit 1); then delete those three keys, pretty-print with two-space indentation and run `python -m unittest tests.test_queue_runner_boundaries`.
+
+## Decision evidence
+
+```
+python tools/graph.py decisions "printing contrast" --project studio --limit 3
+python tools/graph.py decisions "printing contrast" --before 2025-02-04 --offset +03:00
+python tools/graph.py decisions "printing contrast" --conversation approved.jsonl
+```
+
+The command reads local Markdown and prints JSON. Omitting the query lists the extracted records.
+It makes no model calls and writes no index, usage log or learned links. Treat its output as private.
+Use the command when you need earlier decisions and their reasons.
+
+Each candidate carries a date, a source path and a one-based line number. A `recorded` decision comes from
+an accepted ADR. A `reported_user` decision comes from a note attributing a choice to the user.
+`inferred` labels weaker evidence. Only `user` comes from a user message in an explicitly supplied
+local JSONL file with `role`, `date` and `content`. No chat folders are scanned.
+Evidence is an excerpt, never permission to act or a general rule. Empty fields mean unknown.
+
+Extraction uses English and Turkish patterns. It can miss decisions, match unrelated words and
+surface obsolete plans. Check the source before relying on a result. The search ranks shared terms,
+favors examples with reasons and limits project matches to the specified project plus vault-wide notes.
+Measurement, research and evaluation directories are excluded.
+
+`--before` reads the last first-parent commit of the checked-out branch strictly before midnight
+on the requested date (UTC unless `--offset` is supplied). It also excludes evidence dated on or after
+that day. It rejects unversioned conversation exports and never falls back to today's files.
+
+## Prospective decisions
+
+`python tools/graph.py shadow start` enables a local study or resumes the existing one.
+`shadow pause` stops recording and `shadow status` shows aggregate counts. Neither resets the study.
+The database lives in `.graph/decision-shadow/` with a directory-local Git exclusion.
+Keep it on a private local disk outside synced folders. It contains plain text.
+
+While active, logged `context` calls give the agent a short recording instruction. Coverage depends
+on the agent following it. There is no conversation watcher, network call or model download.
+Only record a choice the user actually needs to make. Never prompt for the study, include identifying
+details, reconstruct an old prediction, show the forecast or treat it as authorization.
+
+1. Before asking, pipe a UTF-8 JSON object to `shadow predict abc123-1`. Replace `abc123` with
+   the current open task ID. Increment the suffix for each new decision. Use a neutral goal and the
+   real options with one distinct plausible benefit each. Keep personal history out of this input.
+   Example input is `{"goal":"print a poster quickly","options":[["draft","quick delivery"],["proof","accurate colors"]]}`.
+   Both forecasts are committed together. Only the case ID comes back.
+2. After an explicit choice, pipe `{"choice":2,"reason":"color fidelity","matches":[2]}` to
+   `shadow resolve abc123-1`. Indices start at one. Use zero for an explicit choice outside
+   the offered options. The recording agent labels which proposed benefits the user explicitly
+   cited without seeing either forecast. Use an empty list for an unrelated reason.
+   Omit both reason fields for an unexplained choice. Leave unanswered questions pending.
+
+Both arms score shared words between each label and benefit and the goal. The memory arm also
+uses up to three relevant decisions dated before today from current notes, excluding inferred
+preferences. It rewards matching choices and rationales and penalizes rejected terms. Ties use a
+stable label hash. The predicted reason is the selected benefit. Confidence bands reflect score gaps,
+not calibrated probabilities. This measures a lexical rule and agent-coded reasons. The agent writing
+the question may already have prior context, so this cannot estimate the effect on an isolated language model.
+
+The report counts correct choices, reason matches and joint hits separately. Divide the last two
+by `with_reason`. Compare paired wins and losses and check how often evidence was available.
+The first 30 explicit answers remain a separate checkpoint. Recording stops at 50 answers.
+Replaying a key cannot replace its prediction or outcome. The local clock and timely agent entry
+matter for this protocol. The database is editable by its owner.
 
 ## Retrieval evaluation
 `python tools/graph.py eval --set <file.jsonl> [--no-semantic] [--k 3,5,10] [--split dev|holdout|all] [--json]` measures how well `context` finds the right notes. The set is a JSONL file, one query per line: `{"task": "...", "ts": "...", "query": "...", "relevant": ["note-id", ...], "split": "dev"|"holdout"}`. A relative `--set` path is resolved against the current directory.
