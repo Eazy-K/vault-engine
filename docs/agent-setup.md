@@ -348,10 +348,11 @@ End with a short, plain-language summary covering:
   entries pointing at `claude-hooks/<name>.py` / `codex-hooks/<name>.py`, the `statusLine` if
   it runs the engine's `statusline.py`, the marked blocks in Codex `config.toml`,
   `rules/default.rules` and the workspace `AGENTS.md`/`CLAUDE.md`, and worker agent, skill and
-  Codex worker files that are byte-identical to a shipped version. With `--orchestration` it
+  Codex worker files that are identical to a shipped version (in worker files, a change to
+  only the model, effort or turn cap settings does not count). With `--orchestration` it
   removes only the orchestration layer (what `doctor` lists as leftovers under the memory
   profile) and keeps the memory-layer pieces. A second run changes nothing. It never removes
-  an edited worker file, `model`/`effortLevel` from `models --apply`, keys merged from the
+  a worker file with edited instructions, `model`/`effortLevel` from `models --apply`, keys merged from the
   vault's `config/claude/settings.json`, `tool_output_token_limit`, the Codex `[hooks.state]`
   trust entries, `*.bak` files, the `@…/AGENTS.md` routing line in a `CLAUDE.md` (step 4), the
   data repo's `core.hooksPath` that points at the engine's `tools/hooks`, environment
@@ -467,7 +468,8 @@ available, want me to check what changed?"). If they agree:
    which installs/syncs the Claude and Codex hooks, model settings and agent/worker files
    without further prompting; `update` alone offers each interactively instead). Codex
    worker profiles (`<CODEX_HOME>/agents/worker-*.toml`) that are missing or an unedited
-   older version are refreshed, edited ones are kept, and the Codex hooks
+   older version are refreshed (a changed `model` or `model_reasoning_effort` is kept),
+   edited ones are kept, and the Codex hooks
    (`hooks.json`, backed up first) are installed when `~/.codex` exists. Every `doctor`
    `WARN` names its fix command (preferably `update --all`) or says `manual:`.
    With the `codex` CLI installed, `doctor` also reports the Codex version, login
