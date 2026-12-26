@@ -157,17 +157,37 @@ def _backup(path: Path) -> Path | None:
     return candidate
 
 
-def _agent_state(source: Path, target: Path) -> str:
-    """"missing", "same", "old" (an unedited earlier shipped version) or "custom"."""
+def _agent_plan(source: Path, target: Path) -> tuple[str, bytes]:
+    """(state, content to install). The state is "missing", "same" (nothing to write),
+    "old" (the engine's file, to refresh) or "custom" (the user's). In a worker profile
+    model and model_reasoning_effort are settings: values the person changed are part
+    of the content to install."""
+    content = source.read_bytes()
     if not target.exists():
-        return "missing"
+        return "missing", content
     current = target.read_bytes().replace(b"\r\n", b"\n")
-    if current == source.read_bytes().replace(b"\r\n", b"\n"):
-        return "same"
+    shipped = content.replace(b"\r\n", b"\n")
+    if current == shipped:
+        return "same", content
     import onboarding  # lazy: shares Claude's git-history check for earlier shipped versions
-    rel = (f"tools/codex-skills/{source.parent.name}/{source.name}" if source.name == "SKILL.md"
-           else f"tools/codex-agents/{source.name}")
-    return "old" if onboarding._blob_id(current) in onboarding._shipped_blob_ids(rel) else "custom"
+    if source.name == "SKILL.md":  # skills compare as whole files
+        rel = f"tools/codex-skills/{source.parent.name}/{source.name}"
+        old = onboarding._blob_id(current) in onboarding._shipped_blob_ids(rel)
+        return ("old" if old else "custom"), content
+    versions = onboarding._matching_versions(
+        current, f"tools/codex-agents/{source.name}", source,
+        lambda text: codex_profiles.split_settings(text)[0])
+    if not versions:
+        return "custom", content
+    wanted = codex_profiles.keep_changed(
+        shipped.decode("utf-8"), current.decode("utf-8"), versions).encode("utf-8")
+    if current == wanted:
+        return "same", wanted
+    return "old", content if wanted == shipped else wanted
+
+
+def _agent_state(source: Path, target: Path) -> str:
+    return _agent_plan(source, target)[0]
 
 
 def _worker_files(agents_dir: Path) -> list[tuple[Path, Path]]:
@@ -206,7 +226,7 @@ def _install_agents(agents_dir: Path) -> tuple[list[Path], list[Path], list[Path
     installed, skipped, updated = [], [], []
     agents_dir.mkdir(parents=True, exist_ok=True)
     for source, target in _worker_files(agents_dir) + skill_files(agents_dir):
-        state = _agent_state(source, target)
+        state, content = _agent_plan(source, target)
         if state == "same":
             continue
         if state == "custom":
@@ -214,7 +234,7 @@ def _install_agents(agents_dir: Path) -> tuple[list[Path], list[Path], list[Path
             skipped.append(target)
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(source.read_bytes())
+        target.write_bytes(content)
         (updated if state == "old" else installed).append(target)
     return installed, skipped, updated
 

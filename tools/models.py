@@ -199,17 +199,33 @@ def _apply_worker_md(effective: dict, role: str, agents_dir: Path,
     if not path.exists():
         return False
     text = path.read_text(encoding="utf-8")
-    bounds = _frontmatter_bounds(text)
-    if bounds is None:
+    if _frontmatter_bounds(text) is None:
         return False
     if worker_md_matches(effective, role, agents_dir, data_dir):
         return False
-    start, end = bounds
-    lines = text.splitlines(keepends=True)
+    new_text = render_worker_md(text, _worker_settings(effective, role, data_dir))
+    _backup(path)
+    path.write_text(new_text, encoding="utf-8", newline="\n")
+    return True
+
+
+def _worker_settings(effective: dict, role: str, data_dir) -> dict[str, str]:
+    """The frontmatter settings keys the config wants for `role`."""
     wanted = {"model": effective[role]["model"], "effort": effective[role]["effort"]}
     turns = _wanted_max_turns(role, data_dir)
     if turns is not None:
         wanted["maxTurns"] = turns
+    return wanted
+
+
+def render_worker_md(text: str, wanted: dict[str, str]) -> str:
+    """`text` with the frontmatter keys in `wanted` set to those values, adding any
+    that is missing. Unchanged when there is no frontmatter block."""
+    bounds = _frontmatter_bounds(text)
+    if bounds is None:
+        return text
+    start, end = bounds
+    lines = text.splitlines(keepends=True)
     seen: set[str] = set()
     new_body = []
     for line in lines[start:end]:
@@ -222,10 +238,30 @@ def _apply_worker_md(effective: dict, role: str, agents_dir: Path,
     for key in wanted:
         if key not in seen:
             new_body.append(f"{key}: {wanted[key]}\n")
-    new_text = "".join(lines[:start] + new_body + lines[end:])
-    _backup(path)
-    path.write_text(new_text, encoding="utf-8", newline="\n")
-    return True
+    return "".join(lines[:start] + new_body + lines[end:])
+
+
+def wanted_worker_md(text: str, role: str, data_dir: Path | None) -> str:
+    """The shipped agent file `text` as it should be installed: its settings keys set
+    to the effective config of `data_dir` (built-in defaults when None)."""
+    if role not in WORKER_ROLES:
+        return text
+    effective, _ = (mc.load_layered(data_dir / "vault.config.json",
+                                    data_dir / ".graph" / "machine.json")
+                    if data_dir else (mc.DEFAULT_MODELS, None))
+    return render_worker_md(text, _worker_settings(effective, role, data_dir))
+
+
+def worker_instructions(text: str) -> str:
+    """`text` (LF line endings) without its frontmatter settings keys: what two
+    versions of an agent file must share to differ only in settings."""
+    bounds = _frontmatter_bounds(text)
+    if bounds is None:
+        return text
+    start, end = bounds
+    lines = text.splitlines(keepends=True)
+    body = [l for l in lines[start:end] if not _FRONTMATTER_KEY.match(l.rstrip("\n"))]
+    return "".join(lines[:start] + body + lines[end:])
 
 
 def apply_config(effective: dict, settings_path: Path, agents_dir: Path,

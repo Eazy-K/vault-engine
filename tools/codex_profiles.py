@@ -25,6 +25,42 @@ _VALUE_RE = re.compile(r"^\s*(name|model|model_reasoning_effort)\s*=\s*"
                        r"(?:\"([^\"\n]*)\"|'([^'\n]*)')\s*(?:#.*)?$")
 
 
+def split_settings(text: str) -> tuple[str, dict[str, str], dict[str, str]]:
+    """(instructions, values, lines) of a profile with LF line endings: the root `model`
+    and `model_reasoning_effort` lines (KEYS) are taken out of the text; `values` holds
+    their strings and `lines` the whole lines. A look-alike line inside a multi-line
+    string or a table stays part of the instructions."""
+    masked = _TOKEN_RE.sub(
+        lambda m: re.sub(r"[^\n]", " ", m.group(0)) if m.group("multi") or m.group("comment")
+        else m.group(0), text)
+    rest, values, lines, root = [], {}, {}, True
+    for line, bare in zip(text.split("\n"), masked.split("\n")):
+        root = root and not bare.lstrip().startswith("[")
+        match = _VALUE_RE.match(line) if root and bare.strip() else None
+        if match and match.group(1) in KEYS:
+            values[match.group(1)] = match.group(2) if match.group(2) is not None else match.group(3)
+            lines[match.group(1)] = line
+        else:
+            rest.append(line)
+    return "\n".join(rest), values, lines
+
+
+def keep_changed(shipped: str, installed: str, versions: list[str]) -> str:
+    """`shipped` with the installed model and effort kept where the person changed them:
+    where they differ from every one of `versions` (the shipped versions the installed
+    profile's instructions match)."""
+    _, mine, mine_lines = split_settings(installed)
+    known = [split_settings(v)[1] for v in versions]
+    _, _, new_lines = split_settings(shipped)
+    out = shipped
+    for key in KEYS:
+        if key not in new_lines or any(k.get(key) == mine.get(key) for k in known):
+            continue
+        kept = mine_lines.get(key)
+        out = out.replace(new_lines[key] + "\n", "" if kept is None else kept + "\n", 1)
+    return out
+
+
 def codex_home() -> Path:
     """Same resolution as user_config.codex_home."""
     return Path(os.environ.get("CODEX_HOME", "").strip() or Path.home() / ".codex").expanduser()
