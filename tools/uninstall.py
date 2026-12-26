@@ -234,11 +234,8 @@ def plan_claude_files(claude_dir: Path, kept: list[str]) -> list[Plan]:
         dest = agents / name
         if not dest.is_file():
             continue
-        source = src_dir / name
-        rel = f"tools/claude-agents/{name}"
-        if (source.is_file() and _same_file(dest, source, rel)) or (
-                not source.is_file() and onboarding._blob_id(dest.read_bytes())
-                in onboarding._shipped_blob_ids(rel)):
+        # Settings keys (model, effort, maxTurns) do not make a file the user's.
+        if onboarding.claude_agent_versions(dest.read_bytes(), name):
             plans.append(Plan(dest, ["worker agent"], None, delete=True, backup=False,
                               cleanup_dirs=[agents]))
         else:

@@ -2435,7 +2435,8 @@ def cmd_query(args, content: bool) -> None:
                             stale = result is not None and result[0] != "OK"
                         if not stale and onboarding is not None:
                             stale = bool(getattr(onboarding, "refreshable_claude_agents",
-                                                     onboarding.stale_claude_agents)(claude_dir / "agents")
+                                                     onboarding.stale_claude_agents)(
+                                             claude_dir / "agents", paths.data)
                                          or getattr(onboarding, "stale_claude_skills", lambda d: [])(claude_dir))
                     if stale:
                         stale_agents = True

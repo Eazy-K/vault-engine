@@ -568,7 +568,7 @@ def _claude_agents_step(engine: Path, data: Path, args) -> None:
     if onboarding is None:
         return
     dirs = [d for d in claude_dirs.registered(data) if d.is_dir()]
-    stale = sorted({name for d in dirs for name in onboarding.stale_claude_agents(d / "agents")}
+    stale = sorted({name for d in dirs for name in onboarding.stale_claude_agents(d / "agents", data)}
                    if src_dir.is_dir() else set())
     skills = getattr(onboarding, "stale_claude_skills", None)
     if skills is not None and skills_dir.is_dir():

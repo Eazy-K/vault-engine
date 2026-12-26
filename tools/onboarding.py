@@ -656,40 +656,102 @@ def _backup_path(path: Path) -> Path:
     return backup
 
 
-def stale_claude_agents(dest_dir: Path | None = None) -> list[str]:
-    """Names of tools/claude-agents/*.md files that differ from (or are missing
-    from) dest_dir (default <Claude config dir>/agents), sorted. Empty if every shipped
-    agent file matches, or the engine ships none. Cheap: no subprocess, just
-    reads a handful of small files."""
+def _blob_contents(ids: set[str]) -> list[bytes]:
+    """The contents of these git blobs (unknown ids are skipped), in one git call."""
+    if not ids:
+        return []
+    try:
+        out = subprocess.run(["git", "cat-file", "--batch"], cwd=g.ENGINE, capture_output=True,
+                             input="".join(f"{i}\n" for i in sorted(ids)).encode("ascii"))
+    except OSError:
+        return []
+    data, pos, found = out.stdout if out.returncode == 0 else b"", 0, []
+    while (end := data.find(b"\n", pos)) >= 0:
+        fields, pos = data[pos:end].split(), end + 1
+        if len(fields) == 3:  # "<id> blob <size>"; a missing id has two fields
+            size = int(fields[2])
+            found.append(data[pos:pos + size])
+            pos += size + 1
+    return found
+
+
+def _matching_versions(current: bytes, rel: str, source: Path, instructions) -> list[str]:
+    """The shipped versions of the engine file `rel` whose instructions(text) equal
+    those of the installed content `current` (only `current` itself when it is one of
+    them byte for byte, LF endings). Empty: the file is the user's own or edited, or
+    there is no history to tell."""
+    current = current.replace(b"\r\n", b"\n")
+    shipped = _lf_bytes(source) if source.is_file() else None
+    try:
+        mine = current.decode("utf-8")
+    except UnicodeDecodeError:
+        return []
+    if current == shipped:
+        return [mine]
+    ids = _shipped_blob_ids(rel)
+    if _blob_id(current) in ids:
+        return [mine]
+    versions = _blob_contents(ids) + ([] if shipped is None else [shipped])
+    wanted = instructions(mine)
+    texts = [v.replace(b"\r\n", b"\n").decode("utf-8", "replace") for v in versions]
+    return [t for t in texts if instructions(t) == wanted]
+
+
+def claude_agent_versions(content: bytes, name: str) -> list[str]:
+    """_matching_versions for an installed agent file: model, effort and maxTurns are
+    settings, not instructions. Non-empty means the file is the engine's."""
+    import models
+    return _matching_versions(content, f"tools/claude-agents/{name}",
+                              g.ENGINE / "tools" / "claude-agents" / name,
+                              models.worker_instructions)
+
+
+def _data_dir_or_none(data_dir: Path | None) -> Path | None:
+    if data_dir is not None:
+        return data_dir
+    try:
+        return g.resolve_data_dir()
+    except SystemExit:
+        return None
+
+
+def _wanted_claude_agent(src: Path, data_dir: Path | None) -> str:
+    """What the agent file `src` should look like once installed."""
+    import models
+    return models.wanted_worker_md(src.read_text(encoding="utf-8"), src.stem, data_dir)
+
+
+def stale_claude_agents(dest_dir: Path | None = None, data_dir: Path | None = None) -> list[str]:
+    """Names of tools/claude-agents/*.md files that are missing from dest_dir (default
+    <Claude config dir>/agents) or differ from the shipped file with the configured
+    model, effort and turn cap of `data_dir`, sorted. Empty if every file matches, or
+    the engine ships none. Cheap: no subprocess, just reads a handful of small files."""
     src_dir = g.ENGINE / "tools" / "claude-agents"
     dest_dir = dest_dir or g.claude_config_dir() / "agents"
+    data_dir = _data_dir_or_none(data_dir)
     stale = []
     for src in sorted(src_dir.glob("*.md")) if src_dir.is_dir() else []:
         dest = dest_dir / src.name
-        if not dest.exists() or dest.read_text(encoding="utf-8") != src.read_text(encoding="utf-8"):
+        if not dest.exists() or dest.read_text(encoding="utf-8") != _wanted_claude_agent(src, data_dir):
             stale.append(src.name)
     return stale
 
 
-def edited_claude_agents(dest_dir: Path | None = None) -> list[str]:
-    """The subset of stale_claude_agents() that the user edited: the file exists, differs
-    from the shipped one and is not an earlier shipped version (the test _setup_agents_in
-    uses). `update --all` keeps these, so they are not "out of date" in a way it can fix."""
-    src_dir = g.ENGINE / "tools" / "claude-agents"
+def edited_claude_agents(dest_dir: Path | None = None, data_dir: Path | None = None) -> list[str]:
+    """The subset of stale_claude_agents() that the user edited: the file exists and its
+    instructions match no shipped version (the test _setup_agents_in uses).
+    `update --all` keeps these, so they are not "out of date" in a way it can fix."""
     dest_dir = dest_dir or g.claude_config_dir() / "agents"
-    edited = []
-    for name in stale_claude_agents(dest_dir):
-        dest = dest_dir / name
-        if dest.is_file() and _blob_id(dest.read_bytes()) not in _shipped_blob_ids(
-                f"tools/claude-agents/{name}"):
-            edited.append(name)
-    return edited
+    return [name for name in stale_claude_agents(dest_dir, data_dir)
+            if (dest_dir / name).is_file()
+            and not claude_agent_versions((dest_dir / name).read_bytes(), name)]
 
 
-def refreshable_claude_agents(dest_dir: Path | None = None) -> list[str]:
+def refreshable_claude_agents(dest_dir: Path | None = None,
+                              data_dir: Path | None = None) -> list[str]:
     """stale_claude_agents() without the edited files: what `update --all` can fix."""
-    edited = set(edited_claude_agents(dest_dir))
-    return [n for n in stale_claude_agents(dest_dir) if n not in edited]
+    edited = set(edited_claude_agents(dest_dir, data_dir))
+    return [n for n in stale_claude_agents(dest_dir, data_dir) if n not in edited]
 
 
 OBSOLETE_CLAUDE_AGENTS = ("worker-" "codex.md",)  # shipped earlier, no longer in tools/claude-agents/
@@ -754,7 +816,7 @@ def _remove_obsolete_agents_in(dest_dir: Path) -> None:
             print(f"  removed (no longer shipped; your edited version kept as {backup})")
 
 
-def _setup_agents(interactive: bool = False) -> None:
+def _setup_agents(interactive: bool = False, data_dir: Path | None = None) -> None:
     """Copy the engine's subagent files into agents/ of every registered Claude
     config dir (~/.claude, $CLAUDE_CONFIG_DIR, see claude_dirs.py). A file there that
     is neither the engine's current version nor an earlier one is the user's own
@@ -762,16 +824,18 @@ def _setup_agents(interactive: bool = False) -> None:
     src_dir = g.ENGINE / "tools" / "claude-agents"
     for claude_dir in claude_dirs.targets(prompt=interactive):
         if src_dir.is_dir():
-            _setup_agents_in(src_dir, claude_dir / "agents", interactive)
+            _setup_agents_in(src_dir, claude_dir / "agents", interactive, data_dir)
             _remove_obsolete_agents_in(claude_dir / "agents")
         _setup_skills_in(claude_dir)
 
 
-def _setup_agents_in(src_dir: Path, dest_dir: Path, interactive: bool) -> None:
+def _setup_agents_in(src_dir: Path, dest_dir: Path, interactive: bool,
+                     data_dir: Path | None = None) -> None:
     dest_dir.mkdir(parents=True, exist_ok=True)
+    data_dir = _data_dir_or_none(data_dir)
     for src in sorted(src_dir.glob("*.md")):
         dest = dest_dir / src.name
-        content = src.read_text(encoding="utf-8")
+        content = _wanted_claude_agent(src, data_dir)
         if not dest.exists():
             dest.write_text(content, encoding="utf-8", newline="\n")
             print(f"  copied: {dest}")
@@ -780,7 +844,9 @@ def _setup_agents_in(src_dir: Path, dest_dir: Path, interactive: bool) -> None:
         if current.replace(b"\r\n", b"\n") == content.encode("utf-8"):
             print(f"  unchanged: {dest}")
             continue
-        if _blob_id(current) in _shipped_blob_ids(f"tools/claude-agents/{src.name}"):
+        versions = claude_agent_versions(current, src.name)
+        if versions:
+            _keep_hand_set_model(dest, src.stem, content, versions)
             dest.write_text(content, encoding="utf-8", newline="\n")
             print(f"  updated: {dest}")
             continue
@@ -794,6 +860,27 @@ def _setup_agents_in(src_dir: Path, dest_dir: Path, interactive: bool) -> None:
         print(f"  skipped (your own or edited version, kept): {dest}")
         print("    to install the engine's version, run setup in a terminal (it asks and keeps "
               "a copy), or rename that file and rerun setup")
+
+
+def _keep_hand_set_model(dest: Path, role: str, content: str, versions: list[str]) -> None:
+    """Before a refresh: a model or effort set by hand in the installed file (neither
+    the configured nor a shipped value) would be lost, so keep a copy and say how to
+    make the choice permanent."""
+    import models
+    have = models.worker_frontmatter(dest.read_text(encoding="utf-8"))
+    want = models.worker_frontmatter(content)
+    shipped = [models.worker_frontmatter(v) for v in versions]
+    lost = [k for k in ("model", "effort")
+            if k in have and k in want and have[k] != want[k]
+            and all(s.get(k) != have[k] for s in shipped)]
+    if not lost:
+        return
+    backup = _backup_path(dest)
+    shutil.copy2(dest, backup)
+    changes = ", ".join(f"{k} {have[k]} -> {want[k]}" for k in lost)
+    flags = " ".join(f"--{role}{'-effort' if k == 'effort' else ''} {have[k]}" for k in lost)
+    print(f"  note: {dest}: {changes} (your value is not in the config; copy: {backup}). To keep "
+          f"it: graph.py models {flags} [--this-computer] --apply")
 
 
 MACHINE_NAME_EXPLAIN = ("Learned links are saved per computer in .graph/learned/<name>.json, "
@@ -979,7 +1066,7 @@ def cmd_setup(args: argparse.Namespace) -> None:
         _setup_machine(data, interactive)
     if not no_agents:
         print("Claude Code subagents:")
-        _setup_agents(interactive)
+        _setup_agents(interactive, data)
     if not args.no_routing:
         print("Project root routing:")
         _setup_routing(data)
@@ -1642,8 +1729,8 @@ def cmd_doctor(args: argparse.Namespace) -> None:
                 check(*claude_hooks.git_guard_status(settings))
                 check(*claude_hooks.merge_permission_status(settings))
             continue
-        stale = stale_claude_agents(claude_dir / "agents")
-        edited = edited_claude_agents(claude_dir / "agents") if stale else []
+        stale = stale_claude_agents(claude_dir / "agents", data)
+        edited = edited_claude_agents(claude_dir / "agents", data) if stale else []
         stale = [n for n in stale if n not in edited]
         if stale:
             check("WARN", f"claude-agents out of date in {claude_dir / 'agents'}: "

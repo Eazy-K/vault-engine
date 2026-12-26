@@ -1008,7 +1008,7 @@ class TestUpdateAgents(unittest.TestCase):
         self.addCleanup(home.stop)
 
     def _run(self, stale=("worker-low.md",), interactive=False, answer="", **kw):
-        fake_onboarding = types.SimpleNamespace(stale_claude_agents=lambda dest_dir: list(stale))
+        fake_onboarding = types.SimpleNamespace(stale_claude_agents=lambda dest_dir, data_dir=None: list(stale))
         done = subprocess.CompletedProcess(args=[], returncode=0, stdout="  updated: x\n", stderr="")
         with mock.patch.dict(sys.modules, {"onboarding": fake_onboarding}), \
              mock.patch("update.run_step", return_value=done) as m, \

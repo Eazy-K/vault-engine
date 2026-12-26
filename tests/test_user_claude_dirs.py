@@ -224,7 +224,7 @@ class TestAgentsAndUserLevel(ConfigDirCase):
         done = types.SimpleNamespace(returncode=0, stdout="", stderr="")
         seen = []
         fake = types.SimpleNamespace(
-            stale_claude_agents=lambda dest_dir: seen.append(dest_dir) or ["worker-low.md"])
+            stale_claude_agents=lambda dest_dir, data_dir=None: seen.append(dest_dir) or ["worker-low.md"])
         home_claude = self._home_claude()
         with mock.patch.dict(sys.modules, {"onboarding": fake}), \
              mock.patch("update.run_step", return_value=done) as m, \
