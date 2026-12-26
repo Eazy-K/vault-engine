@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -128,6 +129,20 @@ class Shadow(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.add()
         self.assertIn("unavailable", shadow.context_hint(self.paths, "def456", "graph"))
+
+    def test_foreign_database_never_breaks_context(self):
+        path = shadow.location(self.paths)
+        path.unlink()
+        db = sqlite3.connect(path)
+        db.execute("CREATE TABLE study (other TEXT)")
+        db.execute("INSERT INTO study VALUES ('x')")
+        db.commit()
+        db.close()
+        self.assertIn("unavailable", shadow.context_hint(self.paths, "abc123", "graph"))
+
+    def test_non_utf8_note_does_not_stop_a_forecast(self):
+        (self.root / "decisions" / "old.md").write_bytes(b"# Eski not \xfe\xdd\n")
+        self.assertEqual(self.add(), {"sealed": "abc123-1"})
 
     def test_future_evidence_and_ties(self):
         (self.root / "decisions" / "poster.md").write_text(ADR.replace("2023", "2999"), encoding="utf-8")

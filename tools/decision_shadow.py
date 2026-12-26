@@ -98,7 +98,7 @@ def context_hint(paths, task, command):
             if not state(db)["active"]:
                 return ""
             ids = pending(db)
-    except (sqlite3.Error, OSError, ValueError):
+    except Exception:  # a foreign or damaged database must never break `context`
         return "<!-- Local shadow study unavailable. Skip recording. -->"
     previous = (" Pending in this session: " + ", ".join(ids) + ".") if ids else ""
     return (f"<!-- Local shadow study. Only for a NEW genuine user choice, BEFORE asking, "

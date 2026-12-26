@@ -256,7 +256,7 @@ def snapshot(root, before, tz):
         raise ValueError("no vault revision before the requested date")
     archive = subprocess.check_output(git + ["archive", "--format=zip", rev, "*.md"])
     with zipfile.ZipFile(io.BytesIO(archive)) as z:
-        return rev, {f.filename: z.read(f).decode("utf-8-sig") for f in z.infolist()
+        return rev, {f.filename: z.read(f).decode("utf-8-sig", "replace") for f in z.infolist()
                      if f.filename.endswith(".md") and not stat.S_ISLNK(f.external_attr >> 16)
                      and eligible(f.filename)}
 
@@ -283,7 +283,7 @@ def collect(notes, before=None, memory_only=False):
 
 
 def current_notes(root):
-    return {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8-sig")
+    return {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8-sig", errors="replace")
             for p in sorted(root.rglob("*.md"))
             if eligible(p.relative_to(root).as_posix()) and p.resolve().is_relative_to(root.resolve())}
 
@@ -297,7 +297,7 @@ def run(args):
         try:
             tz = datetime.strptime(args.offset, "%z").tzinfo
             rev, notes = snapshot(root, args.before, tz)
-        except (ValueError, subprocess.CalledProcessError) as exc:
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
             raise SystemExit(f"cannot read historical snapshot: {exc}") from exc
     else:
         notes = current_notes(root)
