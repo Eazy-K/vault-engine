@@ -136,6 +136,34 @@ class CodexSkill(Base):
         self.assertIn(str(self.skill), kept[0])
 
 
+class ClaudeSkillBackup(Base):
+    def setup_skills(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            onboarding._setup_skills_in(self.claude)
+        return out.getvalue()
+
+    def test_own_skill_is_copied_before_overwrite(self):
+        dest = self.claude / "skills" / "codex" / "SKILL.md"
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(b"mine one\n")
+        self.assertIn("backup", self.setup_skills())
+        dest.write_bytes(b"mine two\n")
+        self.setup_skills()
+        backups = sorted(p.read_bytes() for p in dest.parent.glob("SKILL.md.bak*"))
+        self.assertEqual(backups, [b"mine one\n", b"mine two\n"])
+        self.assertEqual(dest.read_bytes(), onboarding._lf_bytes(
+            TOOLS_DIR / "claude-skills" / "codex" / "SKILL.md"))
+
+    def test_shipped_version_needs_no_backup(self):
+        dest = self.claude / "skills" / "codex" / "SKILL.md"
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(OLD)
+        with self.shipped_before():
+            self.assertNotIn("backup", self.setup_skills())
+        self.assertEqual(list(dest.parent.glob("*.bak*")), [])
+
+
 class SharedText(unittest.TestCase):
     def test_style_section_is_identical(self):
         sections = []

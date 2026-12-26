@@ -718,7 +718,9 @@ def stale_claude_skills(claude_dir: Path | None = None) -> list[str]:
 
 def _setup_skills_in(claude_dir: Path) -> None:
     """Copy tools/claude-skills/<name>/SKILL.md to <claude_dir>/skills/<name>/ (the
-    engine owns these skill names; the file is overwritten when it differs)."""
+    engine owns these skill names; the file is overwritten when it differs). A file that
+    was never shipped (the user's own skill of that name, or edited) is copied to a
+    .bak first."""
     stale = stale_claude_skills(claude_dir)
     for src in _skill_sources():
         dest = claude_dir / "skills" / src.parent.name / "SKILL.md"
@@ -726,6 +728,11 @@ def _setup_skills_in(claude_dir: Path) -> None:
             print(f"  unchanged: {dest}")
             continue
         existed = dest.exists()
+        if existed and _blob_id(dest.read_bytes()) not in _shipped_blob_ids(
+                f"tools/claude-skills/{src.parent.name}/SKILL.md"):
+            backup = _backup_path(dest)
+            shutil.copy2(dest, backup)
+            print(f"  backup (your own or edited skill): {backup}")
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(_lf_bytes(src))
         print(f"  {'updated' if existed else 'copied'}: {dest}")
