@@ -232,7 +232,7 @@ to `~/.claude/CLAUDE.md` for Claude Code, if the user wants Claude to find the v
 folder. `update --all` removes the line an older `--user-level` wrote into
 `~/.codex/AGENTS.md` when it matches exactly; a different line is left alone and `doctor` warns.
 
-Codex orchestrator parity (`tools/codex-hooks/`, `tools/codex-agents/`, `tools/codex_hooks.py` and the parity list) is kept and installable and follows the same gate as the Claude hooks (`tools/orch_gate.py`: install profile, `VAULT_ORCH` and the folder scope in `docs/commands.md`, "Which folders get the orchestration layer"); no new Codex-only features since 2026-11-08. Codex runs as a worker under the Claude orchestrator (ADR 0014 in the user's vault).
+Codex orchestrator parity (`tools/codex-hooks/`, `tools/codex-agents/`, `tools/codex_hooks.py` and the parity list) is kept and installable and follows the same gate as the Claude hooks (`tools/orch_gate.py`: install profile, `VAULT_ORCH` and the folder scope in `docs/commands.md`, "Which folders get the orchestration layer"); no new Codex-only features since 2026-11-08. Codex started by `codex-worker` runs as a worker under the Claude orchestrator; a session the user opens directly is a free agent, and Claude and Codex can call each other as peers through the `codex` and `claude` skills.
 
 `--yes` means `setup` asks nothing itself, so ask the user before this step (it changes
 environment variables). On Windows it saves them with `setx`, which only takes effect in a
@@ -747,7 +747,8 @@ Codex counterpart (`python tools/graph.py codex-hooks --install`, also done by `
 the Codex `PreToolUse` `agent-guard` denies spawning a subagent unless `agent_type` is
 `worker-low` or `worker-medium` (Codex's built-in `default` agent is denied explicitly; there
 are no read-only Explore/Plan/haiku roles in Codex), and a `model` / `reasoning_effort` override must equal the
-installed profile in `~/.codex/agents/worker-*.toml`. The shipped profiles use `gpt-6.1-sol`
+installed profile in `~/.codex/agents/worker-*.toml` (`CODEX_HOME` aware; a missing or invalid
+file or key falls back to the shipped `tools/codex-agents/` value). The shipped profiles use `gpt-6.1-sol`
 with reasoning `low` (worker-low) and `medium` (worker-medium). `models` does not manage
 Codex workers; edit those TOMLs instead (edited copies are kept on update). `VAULT_AGENT_GUARD=off`
 disables this guard too.
@@ -826,7 +827,8 @@ its brief (tools: `Read`, `Grep`, `Glob`, `Write`, `WebFetch`, `WebSearch`; no `
 and prints its four answers and the token usage. `viewer_input.py --mode video` copies only the
 clip (no frames, no audio file) to a neutral folder; the clip goes in with `-i` after the prompt
 (`-i` takes several values and would swallow a later prompt), stdin closed, read-only sandbox. The
-profile is `tools/codex-agents/worker-viewer.toml` (`model_config.WORKER_ROLES` is unchanged;
+profile is `tools/codex-agents/worker-viewer.toml`, with model and effort taken from the installed
+`<CODEX_HOME>/agents/worker-viewer.toml` when set (`model_config.WORKER_ROLES` is unchanged;
 `codex-hooks --install` copies the file to `~/.codex/agents` like the other `worker-*.toml`, but the
 Codex agent-guard only allows the configured worker roles, so spawning it as a subagent is denied).
 Needs codex-cli >= 0.177.0 (0.167.0 rejects the model and drops the audio): older versions fail
@@ -855,9 +857,10 @@ from `agents/`; `doctor` reports a missing or outdated skill. Codex runs with `-
 codex-cli 0.167.0 (Windows, trivial prompt, input tokens): `--ignore-user-config` 18040
 (but the sandbox then cannot write files), `-c developer_instructions=""` 20352 (the old default, measured before the profile text was passed instead of the empty string),
 no trim 42862. Codex cannot commit in a linked worktree (its repository metadata folder is outside the writable
-root), so the wrapper's `--commit` makes the WIP commit after the run. The wrapper takes model, effort and the worker rules from the Codex profile TOML
+root), so the wrapper's `--commit` makes the WIP commit after the run. The wrapper takes model and effort from the installed
+`<CODEX_HOME>/agents/<profile>.toml` (per key; else from the shipped file) and the worker rules always from the shipped
 `tools/codex-agents/<profile>.toml` (`--profile worker-low|worker-medium`, default `worker-medium`); `--model` / `--effort` override
-the profile, and the profile's `developer_instructions` are passed with `-c developer_instructions=<TOML string>` on every run
+the profile, and the shipped profile's `developer_instructions` are passed with `-c developer_instructions=<TOML string>` on every run
 (replacing the vault rules that `~/.codex/config.toml` would inject). The wrapper's own prompt keeps only run-specific lines
 (worktree, branch, commit rule, acceptance command, STATUS block), and the profile text says those wrapper rules win. Each run
 appends one `codex_exec` event (token totals, turns, exit code, `profile`, `agent_type: codex-worker`) to `usage.log`, so Codex usage

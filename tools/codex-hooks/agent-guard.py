@@ -7,7 +7,9 @@ config like the Claude guard) AND its profile tools/codex-agents/<role>.toml
 exists; any other profile file in that folder is ignored. Codex's built-in
 `default` agent is denied explicitly. There are no read-only built-in roles here:
 Explore / Plan / claude-code-guide and haiku are Claude Code only. Any `model` / `reasoning_effort`
-override equals that profile's own configured model and effort.
+override equals that profile's effective model and effort: the installed
+<CODEX_HOME>/agents/<role>.toml (per key), else the shipped one (tools/codex_profiles.py).
+An installed file never adds a role.
 Mirrors tools/claude-hooks/agent-guard.py.
 
 Live status: on Codex CLI 0.160.0 (Windows, 2026-10-14) the spawn arrives as
@@ -57,20 +59,42 @@ def _worker_roles() -> tuple[str, ...]:
         return WORKER_ROLES
 
 
+def _profile_values():
+    """tools/codex_profiles.py, loaded by path like orch_gate."""
+    import importlib.util
+    path = Path(__file__).resolve().parent.parent / "codex_profiles.py"
+    spec = importlib.util.spec_from_file_location("codex_profiles", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _profiles() -> dict[str, tuple[str, str]]:
-    """Map role -> (model, reasoning effort) for the configured worker roles."""
+    """Map role -> effective (model, reasoning effort) for the configured worker roles
+    that have a shipped profile. Shipped values are read line by line here, so the role
+    checks survive a broken codex_profiles.py or TOML; one bad file drops only its role."""
     found: dict[str, tuple[str, str]] = {}
+    try:
+        shared = _profile_values()
+    except Exception:
+        shared = None
     for role in _worker_roles():
-        path = AGENTS_DIR / f"{role}.toml"
-        if not path.is_file():
+        try:
+            values: dict[str, str] = {}
+            text = (AGENTS_DIR / f"{role}.toml").read_text(encoding="utf-8-sig")
+            for line in text.splitlines():
+                match = re.match(r'^(name|model|model_reasoning_effort)\s*=\s*"([^"]*)"\s*$', line)
+                if match and match.group(1) not in values:
+                    values[match.group(1)] = match.group(2)
+            if not {"name", "model", "model_reasoning_effort"} <= values.keys():
+                continue
+        except Exception:
             continue
-        values: dict[str, str] = {}
-        for line in path.read_text(encoding="utf-8").splitlines():
-            match = re.match(r'^(name|model|model_reasoning_effort)\s*=\s*"([^"]*)"\s*$', line)
-            if match and match.group(1) not in values:
-                values[match.group(1)] = match.group(2)
-        if {"name", "model", "model_reasoning_effort"} <= values.keys():
-            found[role] = (values["model"], values["model_reasoning_effort"])
+        try:
+            values = shared.effective(role, values)
+        except Exception:
+            pass  # shipped values only
+        found[role] = (values["model"], values["model_reasoning_effort"])
     return found
 
 

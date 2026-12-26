@@ -144,6 +144,7 @@ class TestCodexHooksInert(Base):
         (tools / "codex-hooks").mkdir(parents=True)
         (tools / "orch_gate.py").write_text("raise RuntimeError('broken')\n", encoding="utf-8")
         shutil.copy2(TOOLS / "model_config.py", tools / "model_config.py")
+        shutil.copy2(TOOLS / "codex_profiles.py", tools / "codex_profiles.py")
         shutil.copytree(TOOLS / "codex-agents", tools / "codex-agents")
         rule_dir = self.tmp / "defaults" / "config" / "codex"
         rule_dir.mkdir(parents=True)

@@ -77,6 +77,15 @@ def git(cwd, *args):
                           env={**os.environ, **ENV_GIT}, check=True)
 
 
+def setUpModule():
+    """Never read the real ~/.codex: installed profiles there override the shipped ones."""
+    home = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(home.cleanup)
+    env = mock.patch.dict(os.environ, {"CODEX_HOME": home.name})
+    env.start()
+    unittest.addModuleCleanup(env.stop)
+
+
 class CodexWorkerTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -346,9 +355,74 @@ class CodexWorkerTests(unittest.TestCase):
             for guidance in ("local reads by default", "800 tokens", "preserve errors",
                              "edits, tests, web and connectors only as needed"):
                 self.assertIn(guidance, p["instructions"])
-            data = codex_worker._parse_profile((codex_worker.PROFILE_DIR / f"{name}.toml").read_text(encoding="utf-8"))
+            data = codex_worker.codex_profiles.parse_profile((codex_worker.PROFILE_DIR / f"{name}.toml").read_text(encoding="utf-8"))
             self.assertEqual(p["instructions"], data["developer_instructions"])
             self.assertEqual(p["model"], data["model"])
+
+    def _installed(self, text, role="worker-low"):
+        home = Path(self._tmp.name) / "installed"
+        (home / "agents").mkdir(parents=True, exist_ok=True)
+        (home / "agents" / f"{role}.toml").write_text(text, encoding="utf-8")
+        return mock.patch.dict(os.environ, {"CODEX_HOME": str(home)})
+
+    def test_installed_profile_sets_model_and_effort_not_rules(self):
+        shipped = codex_worker.load_profile("worker-low")
+        text = ('model = "my-model"\nmodel_reasoning_effort = "high"\n'
+                'developer_instructions = """\nMY RULES\n"""\n')
+        with self._installed(text):
+            p = codex_worker.load_profile("worker-low")
+            self.assertEqual((p["model"], p["effort"]), ("my-model", "high"))
+            self.assertEqual(p["instructions"], shipped["instructions"])
+            out = self.run_cli("--dry-run", "--profile", "worker-low").stdout
+            self.assertIn("Model: my-model", out)
+            self.assertNotIn("MY RULES", out)
+            rep = json.loads(self.run_cli("--json", "--profile", "worker-low").stdout)
+            self.assertEqual((rep["model"], rep["effort"]), ("my-model", "high"))
+        self.assertEqual(codex_worker.load_profile("worker-low"), shipped)  # no installed file
+
+    def test_installed_profile_fallbacks(self):
+        shipped = codex_worker.load_profile("worker-low")
+        with self._installed('model = "my-model"\n'):
+            p = codex_worker.load_profile("worker-low")
+            self.assertEqual((p["model"], p["effort"]), ("my-model", shipped["effort"]))
+        with self._installed('model = "my-model"\n[broken\n'):
+            self.assertEqual(codex_worker.load_profile("worker-low"), shipped)
+
+    def test_fallback_parser_reads_root_keys_and_rejects_invalid(self):
+        import codex_profiles
+        ok = ("# c\nmodel = 'm'  # c\nlist = [\n  \"a\",\n]\nnote = \"\"\"\n[x\n\"\"\"\n"
+              "[table]\nmodel_reasoning_effort = \"high\"\n")
+        with mock.patch.dict(sys.modules, {"tomllib": None}):
+            self.assertEqual(codex_profiles.parse_profile(ok), {"model": "m"})
+            for bad in ('model = "m\n', "[oops\n", "a = [1,\n", "just words\n", 'x = """\n'):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    codex_profiles.parse_profile(bad)
+
+    def test_fallback_parser_ignores_quotes_in_comments(self):
+        import codex_profiles
+        text = ('# """ and \'\'\' here\nmodel = "a#b"  # """\n'
+                'note = \'#\'  # \'\'\'\nx = """\n# inside\n"""  # "\n'
+                'model_reasoning_effort = "low"\n')
+        with mock.patch.dict(sys.modules, {"tomllib": None}):
+            self.assertEqual(codex_profiles.parse_profile(text),
+                             {"model": "a#b", "model_reasoning_effort": "low"})
+            for bad in ('x = """ # no end\n', 'x = """abc"\n', 'x = "a # b\n'):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    codex_profiles.parse_profile(bad)
+
+    def test_load_profile_tolerates_bom_in_shipped_file(self):
+        shipped = codex_worker.load_profile("worker-low")
+        text = (codex_worker.PROFILE_DIR / "worker-low.toml").read_text(encoding="utf-8")
+        (Path(self._tmp.name) / "worker-low.toml").write_text(text, encoding="utf-8-sig")
+        with mock.patch.object(codex_worker, "PROFILE_DIR", Path(self._tmp.name)):
+            self.assertEqual(codex_worker.load_profile("worker-low"), shipped)
+
+    def test_codex_home_matches_user_config(self):
+        import codex_profiles
+        import user_config
+        for value in ("", "  ", "~/elsewhere", self._tmp.name):
+            with mock.patch.dict(os.environ, {"CODEX_HOME": value}):
+                self.assertEqual(codex_profiles.codex_home(), user_config.codex_home())
 
     @unittest.skipIf(tomllib is None, "needs tomllib (Python 3.11+)")
     def test_fallback_parser_matches_tomllib(self):
@@ -356,7 +430,7 @@ class CodexWorkerTests(unittest.TestCase):
             text = (codex_worker.PROFILE_DIR / f"{name}.toml").read_text(encoding="utf-8")
             real = tomllib.loads(text)
             with mock.patch.dict(sys.modules, {"tomllib": None}):
-                fb = codex_worker._parse_profile(text)
+                fb = codex_worker.codex_profiles.parse_profile(text)
             for k in ("model", "model_reasoning_effort", "developer_instructions"):
                 self.assertEqual(fb[k], real[k], k)
 

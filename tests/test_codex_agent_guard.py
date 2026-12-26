@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 import sys as _sys
 from pathlib import Path as _P
 _sys.path.insert(0, str(_P(__file__).resolve().parent))
@@ -15,6 +16,15 @@ import _isolation  # noqa: E402,F401  (scrubs VAULT_DATA/VAULT_HOME)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "tools" / "codex-hooks" / "agent-guard.py"
+
+
+def setUpModule():
+    """Never read the real ~/.codex: installed profiles there override the shipped ones."""
+    home = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(home.cleanup)
+    env = mock.patch.dict(os.environ, {"CODEX_HOME": home.name})
+    env.start()
+    unittest.addModuleCleanup(env.stop)
 
 
 def invoke(payload, env=None, raw=None):
@@ -93,6 +103,103 @@ class TestCodexAgentGuard(unittest.TestCase):
         env = dict(os.environ, VAULT_AGENT_GUARD="off")
         self.assertIsNone(invoke({"tool_name": "spawn_agent",
                                   "tool_input": {"agent_type": "default"}}, env=env))
+
+
+class TestInstalledProfiles(unittest.TestCase):
+    """The installed <CODEX_HOME>/agents/<role>.toml wins over the shipped file, per key."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        (self.home / "agents").mkdir()
+        self.env = dict(os.environ, CODEX_HOME=str(self.home))
+        self.env.pop("VAULT_AGENT_GUARD", None)
+
+    def install(self, role, text):
+        (self.home / "agents" / f"{role}.toml").write_text(text, encoding="utf-8")
+
+    def reason(self, role="worker-low", **args):
+        out = invoke({"tool_name": "spawn_agent", "tool_input": {"agent_type": role, **args}},
+                     env=self.env)
+        return out["hookSpecificOutput"]["permissionDecisionReason"] if out else None
+
+    def assert_shipped(self):
+        self.assertIsNone(self.reason(model="gpt-6.1-sol", reasoning_effort="low"))
+        self.assertIn("must use model gpt-6.1-sol", self.reason(model="my-model"))
+
+    def test_installed_model_and_effort_win(self):
+        self.install("worker-low", 'model = "my-model"\nmodel_reasoning_effort = "high"\n')
+        self.assertIsNone(self.reason(model="my-model", reasoning_effort="high"))
+        self.assertIn("must use model my-model", self.reason(model="gpt-6.1-sol"))
+        self.assertIn("reasoning_effort high", self.reason(reasoning_effort="low"))
+
+    def test_no_installed_file_uses_shipped(self):
+        self.assert_shipped()
+
+    def test_invalid_installed_file_uses_shipped(self):
+        for text in ('model = "my-model"\nbroken ===\n"""', 'model = "my-model\n', "[oops\n"):
+            with self.subTest(text=text):
+                self.install("worker-low", text)
+                self.assert_shipped()
+        (self.home / "agents" / "worker-low.toml").write_bytes(b"\xff\xfe\x00")
+        self.assert_shipped()
+
+    def test_partial_file_falls_back_per_key(self):
+        for text in ('model = "my-model"\n', 'model = "my-model"\nmodel_reasoning_effort = ""\n',
+                     'model = "my-model"\nmodel_reasoning_effort = 3\n'):
+            with self.subTest(text=text):
+                self.install("worker-low", text)
+                self.assertIsNone(self.reason(model="my-model", reasoning_effort="low"))
+
+    def test_extra_installed_role_is_not_allowed(self):
+        self.install("worker-foo", 'name = "worker-foo"\nmodel = "m"\nmodel_reasoning_effort = "low"\n')
+        self.assertIn("only worker-low, worker-medium may", self.reason("worker-foo"))
+
+
+class TestShippedProfileFailures(unittest.TestCase):
+    """A broken codex_profiles.py or shipped toml must not let every spawn pass."""
+
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("agent_guard_failures", SCRIPT)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.mod.AGENTS_DIR = self.agents = Path(tmp.name)
+        for role in ("worker-low", "worker-medium"):
+            self.ship(role)
+
+    def ship(self, role, extra="", encoding="utf-8"):
+        (self.agents / f"{role}.toml").write_text(
+            f'name = "{role}"\nmodel = "gpt-6.1-sol"\n'
+            f'model_reasoning_effort = "low"\n{extra}', encoding=encoding)
+
+    def assert_enforced(self, *roles):
+        profiles = self.mod._profiles()
+        self.assertEqual(set(profiles), set(roles))
+        for args in [{"agent_type": "default"}] + [{"agent_type": r, "model": "x"} for r in roles]:
+            self.assertIsNotNone(self.mod.decide(
+                {"tool_name": "spawn_agent", "tool_input": args}, profiles), args)
+        for role in roles:
+            self.assertIsNone(self.mod.decide(
+                {"tool_name": "spawn_agent",
+                 "tool_input": {"agent_type": role, "model": "gpt-6.1-sol"}}, profiles))
+
+    def test_codex_profiles_cannot_be_loaded(self):
+        with mock.patch.object(self.mod, "_profile_values", side_effect=OSError("gone")):
+            self.assert_enforced("worker-low", "worker-medium")
+
+    def test_invalid_shipped_toml(self):
+        self.ship("worker-low", extra="[oops\n")
+        self.assert_enforced("worker-low", "worker-medium")
+        (self.agents / "worker-low.toml").write_bytes(b"\xff\xfe\x00")
+        self.assert_enforced("worker-medium")
+
+    def test_shipped_toml_with_bom(self):
+        self.ship("worker-low", encoding="utf-8-sig")
+        self.assert_enforced("worker-low", "worker-medium")
 
 
 class TestProfilesRestricted(unittest.TestCase):

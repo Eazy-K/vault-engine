@@ -19,6 +19,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _isolation  # noqa: E402
@@ -394,18 +395,14 @@ class TestDoctorFolderScopeInfo(unittest.TestCase):
         out = io.StringIO()
         old = os.getcwd()
         os.chdir(folder)
-        saved = os.environ.get("VAULT_DATA")
-        os.environ["VAULT_DATA"] = str(self.data)
+        env = {"VAULT_DATA": str(self.data), "CODEX_HOME": str(self.tmp / "codex-home")}
         try:
-            with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as raised:
+            with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), \
+                    self.assertRaises(SystemExit) as raised:
                 self.onboarding.cmd_doctor(self.onboarding.argparse.Namespace(
                     data=str(self.data), live=False))
         finally:
             os.chdir(old)
-            if saved is None:
-                os.environ.pop("VAULT_DATA", None)
-            else:
-                os.environ["VAULT_DATA"] = saved
         return raised.exception.code, out.getvalue().splitlines()
 
     def test_doctor_prints_the_info_and_keeps_its_exit_code(self):

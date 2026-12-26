@@ -87,6 +87,15 @@ class TestDoctorCodex(unittest.TestCase):
         status, msg = codex_hooks.workers_status(self.home / "agents")
         self.assertEqual(status, "INFO")  # edited by the user: update keeps it, so not a WARN
         self.assertIn("worker-medium.toml", msg)
+        self.assertIn("installed model and effort", msg)
+
+    def test_effort_status_uses_installed_profile(self):
+        cfg = self.home / "config.toml"
+        cfg.write_text('model_reasoning_effort = "high"\n', encoding="utf-8")
+        self.assertEqual(codex_hooks.effort_status(cfg)[0], "INFO")
+        (self.home / "agents" / "worker-medium.toml").write_text(
+            'model_reasoning_effort = "high"\n', encoding="utf-8")
+        self.assertIsNone(codex_hooks.effort_status(cfg))
 
     def test_unresolvable_cmd_shim_warns(self):
         shim = self.tmp / "codex.cmd"

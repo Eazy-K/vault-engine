@@ -20,6 +20,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import codex_profiles
 import graph as g
 from user_config import codex_home
 
@@ -533,8 +534,10 @@ def workers_status(agents_dir: Path | None = None) -> tuple[str, str]:
                          f"files, keeps customized ones; manual: review customized ones "
                          f"against {AGENTS_DIR}){extra}")
     if edited:
+        used = ("the guard and the wrapper use the installed model and effort, rule text comes "
+                "from the engine; " if any(name.endswith(".toml") for name in edited) else "")
         return "INFO", (f"Codex worker profiles edited by you, kept by update (not a fault): "
-                         f"{', '.join(edited)} in {agents_dir}; to get the shipped version back, "
+                         f"{', '.join(edited)} in {agents_dir}; {used}to get the shipped version back, "
                          f"delete the file and run `{g.update_all_command()}` "
                          f"(compare with {AGENTS_DIR} first)")
     return "OK", f"Codex worker profiles match engine templates ({agents_dir})"
@@ -591,9 +594,12 @@ def sandbox_status(config_path: Path | None = None, windows: bool | None = None)
 
 def effort_status(config_path: Path | None = None) -> tuple[str, str] | None:
     """INFO when config.toml's model_reasoning_effort differs from the default worker
-    profile's (worker-medium); None when equal or either is unreadable."""
+    profile's (worker-medium, effective: installed next to the config, else shipped);
+    None when equal or either is unreadable."""
     config_path = config_path or (codex_home() / "config.toml")
-    wanted = _root_toml_values(AGENTS_DIR / "worker-medium.toml").get("model_reasoning_effort")
+    wanted = codex_profiles.effective(
+        "worker-medium", _root_toml_values(AGENTS_DIR / "worker-medium.toml"),
+        config_path.parent).get("model_reasoning_effort")
     actual = _root_toml_values(config_path).get("model_reasoning_effort")
     if not wanted or not actual or wanted == actual:
         return None
