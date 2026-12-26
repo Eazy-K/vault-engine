@@ -3,6 +3,7 @@ checker and the no-retry flow. No live codex call: subprocess functions are mock
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -30,6 +31,15 @@ HEROIC = "an uplifting heroic story"
 BLEAK = "a bleak tragedy about failure"
 GOOD = ("1. What happened\nA dog runs.\n2. What I felt\nCalm.\n3. What I expected next\nA cut.\n"
         "4. Distraction\nNone.\n\nAudio: evaluated\n")
+
+
+def setUpModule():
+    """Never read the real ~/.codex: installed profiles there override the shipped ones."""
+    home = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(home.cleanup)
+    env = mock.patch.dict(os.environ, {"CODEX_HOME": home.name})
+    env.start()
+    unittest.addModuleCleanup(env.stop)
 
 
 class ViewerBase(unittest.TestCase):
@@ -120,6 +130,17 @@ class TestArgv(ViewerBase):
         self.assertIn("Audio: evaluated", ins)
         self.assertIn("No PASS/FAIL", ins)
         self.assertEqual(codex_worker.load_profile("worker-viewer")["instructions"], ins)
+
+    def test_installed_viewer_profile_sets_model_not_rules(self):
+        shipped = codex_worker.load_profile("worker-viewer")
+        home = self.tmp / "codex-home"
+        (home / "agents").mkdir(parents=True)
+        (home / "agents" / "worker-viewer.toml").write_text(
+            'model = "my-viewer"\ndeveloper_instructions = "mine"\n', encoding="utf-8")
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+            p = codex_worker.load_profile("worker-viewer")
+        self.assertEqual((p["model"], p["effort"], p["instructions"]),
+                         ("my-viewer", shipped["effort"], shipped["instructions"]))
 
     def test_task_flow_profiles_unchanged(self):
         self.assertEqual(codex_worker.PROFILES, ("worker-low", "worker-medium"))

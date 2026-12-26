@@ -18,6 +18,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import codex_profiles
 import graph as g
 import viewer_input
 
@@ -111,37 +112,19 @@ NO_COMMIT = "Do not commit; leave your changes in the working tree, the orchestr
 WRAPPER_COMMITS = "Do not commit; the wrapper commits your changes after the run."
 
 
-def _parse_profile(text: str) -> dict:
-    try:
-        import tomllib
-    except ImportError:  # Python 3.10: minimal parser for the keys the profiles use
-        tomllib = None
-    if tomllib:
-        try:
-            return tomllib.loads(text)
-        except tomllib.TOMLDecodeError as exc:
-            raise ValueError(str(exc))
-    out: dict = {}
-    for m in re.finditer(r'^(model|model_reasoning_effort)\s*=\s*"([^"\n]*)"\s*$', text, re.M):
-        out[m.group(1)] = m.group(2)
-    m = re.search(r'^developer_instructions\s*=\s*"""(.*?)"""', text, re.M | re.S)
-    if m:
-        body = m.group(1)
-        out["developer_instructions"] = body[1:] if body.startswith("\n") else body
-    return out
-
-
 def load_profile(name: str) -> dict:
-    """model, effort and developer_instructions from tools/codex-agents/<name>.toml."""
+    """model and effort (installed profile first, see codex_profiles) and
+    developer_instructions (always the shipped tools/codex-agents/<name>.toml)."""
     path = PROFILE_DIR / f"{name}.toml"
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
         raise WorkerError(f"cannot read profile {name}: {exc}")
     try:
-        data = _parse_profile(text)
+        data = codex_profiles.parse_profile(text)
     except ValueError as exc:
         raise WorkerError(f"invalid profile {name}: {exc}")
+    data = codex_profiles.effective(name, data)
     return {"name": name, "model": data.get("model"), "effort": data.get("model_reasoning_effort"),
             "instructions": data.get("developer_instructions", "")}
 
@@ -763,7 +746,8 @@ def register(sub) -> None:
     p.add_argument("--worktree", required=True, help="the linked git worktree Codex works in")
     p.add_argument("--out", help="output dir (default: <tmp>/vault-codex-worker/<task>-<time>)")
     p.add_argument("--profile", choices=PROFILES, default=DEFAULT_PROFILE,
-                   help=f"tools/codex-agents/<profile>.toml: model, effort and rules (default {DEFAULT_PROFILE})")
+                   help=f"worker profile: model and effort from the installed <CODEX_HOME>/agents file, "
+                        f"else tools/codex-agents; rules from tools/codex-agents (default {DEFAULT_PROFILE})")
     p.add_argument("--model", help="Codex model (default: the profile's model)")
     p.add_argument("--effort", help="reasoning effort (default: the profile's model_reasoning_effort)")
     p.add_argument("--instructions", help="file with extra text appended to the prompt")
