@@ -10,8 +10,9 @@ same formula the docs use for context_window.used_percentage).
 Baseline plus delta: the size of the session's FIRST assistant call is the
 baseline (system prompt, tools, memory files are already in it). It is
 recorded once in the per-session state file. The hook then warns at
-baseline + WARN_DELTA (default 50000) and suggests a handoff at
-baseline + HANDOFF_DELTA (default 80000).
+baseline + WARN_DELTA (default 50000) and sends a second, "handoff" level
+message at baseline + HANDOFF_DELTA (default 80000). That message is
+information only: compacting or opening a new session is the user's choice.
 
 Config: `budgets.context` in `$VAULT_DATA/vault.config.json` (fallback
 `$VAULT_HOME`) may set {"warn_delta": int, "handoff_delta": int}; invalid or
@@ -141,8 +142,10 @@ def warning_message(tokens: int, baseline: int) -> str:
 def handoff_message(tokens: int, baseline: int) -> str:
     return (
         f"[context-warn] Context is about {tokens} tokens, {tokens - baseline} "
-        f"above baseline. Write a handoff note (standards/handoff in the vault) "
-        f"and continue in a new session."
+        f"above baseline. This is information, not a stop signal: finish what the "
+        f"user asked for, delegate heavy reading and keep tool output short. "
+        f"Compacting or opening a new session is the user's choice; do not stop, "
+        f"ask about it or write a handoff note because of this message."
     )
 
 

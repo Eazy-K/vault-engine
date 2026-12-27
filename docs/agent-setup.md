@@ -612,8 +612,9 @@ This backs up any existing `settings.json` first (`.bak-YYYYMMDD`) and merges in
   uninstalling it.
 - a `UserPromptSubmit` hook (`context-warn.py`) that records the size of the
   session's first assistant call as a baseline, warns the model at baseline + 50K
-  tokens (delegate to subagents, keep tool output short) and suggests a handoff at
-  baseline + 80K (write a handoff note, continue in a new session). Both deltas can be
+  tokens (delegate to subagents, keep tool output short) and sends a second message at
+  baseline + 80K. That one is information, not a stop signal: the model finishes the
+  request, and compacting or opening a new session stays the user's choice. Both deltas can be
   set with `budgets.context` (`{"warn_delta": 50000, "handoff_delta": 80000}`) in
   `vault.config.json`; invalid values fall back to the defaults. `VAULT_CONTEXT_WARN`
   is an absolute override: a valid integer replaces baseline + warn_delta (the handoff
@@ -623,13 +624,13 @@ This backs up any existing `settings.json` first (`.bak-YYYYMMDD`) and merges in
   is printed under the threshold, and the hook never blocks the prompt.
 - a `PostToolUse` hook (`delegation-warn.py`, matcher `*`) that
   counts implementation calls made directly by the orchestrator (not inside a subagent) for the
-  current user message and, once that count exceeds 3, adds a short one-time warning
+  current user message and, once that count exceeds 8, adds a short one-time warning
   suggesting the rest of the work be delegated to a worker. Implementation calls are
   `Edit`, `Write`, `MultiEdit`, `NotebookEdit` and `Bash` unless the command is read-only or
   verification (reads, greps, `git log`/`status`/`diff`, test runs, read-only `graph.py`
   subcommands). Everything else (`Read`, `Grep`, `Glob`, `WebFetch`, MCP tools, ...) is tallied
   as `read_calls` and never warns; `Agent`/`Task` are exempt. On Codex, `apply_patch` and
-  other write tools count, plus shell tools whose command is not verification (threshold 8).
+  other write tools count, plus shell tools whose command is not verification (same threshold).
   The counter resets on every new user message. It never blocks a tool call, only adds
   context for the model. `VAULT_DELEGATION_AB=1|on|true` turns on an A/B split: the session
   id deterministically picks arm `warn` or `silent`; the silent arm counts and logs the same

@@ -3,6 +3,10 @@
 made several tool calls in a row on the main thread for the same user message,
 instead of doing multi-step work itself.
 
+The threshold is 8 (as in the Codex hook) because on Claude Opus 5.6 the old value of 3
+fired on 33% of prompts (79 of 239, versus 9.5% on Opus 5.5), and prompts with 4-8 inline
+calls spawned a subagent no more often (11%) than prompts with 0-3 (10%).
+
 Matcher: `*` (see the installer's DELEGATION_WARN_MATCHER). Only implementation
 calls count (`inline_calls`): Edit/Write/MultiEdit/NotebookEdit and Bash commands that
 are not read-only/verification (heuristic `is_verification_command`). Other tools
@@ -68,7 +72,7 @@ import tempfile
 import time
 from datetime import datetime
 
-WARN_AFTER = 3  # warn once the count exceeds this (i.e. on the 4th+ call)
+WARN_AFTER = 8  # warn once the count exceeds this (i.e. on the 9th+ call)
 
 # Tools that are delegation itself; they never count as inline work.
 DELEGATION_TOOLS = {"Agent", "Task"}
@@ -114,7 +118,7 @@ def is_coordination(payload: dict) -> bool:
             and is_coordination_command(tool_input.get("command")))
 
 WARNING_MESSAGE = (
-    "[delegation-warn] 4+ inline tool calls in this request. Implementation, "
+    f"[delegation-warn] {WARN_AFTER + 1}+ inline tool calls in this request. Implementation, "
     "code exploration and test writing belong to worker-low/worker-medium "
     "(related steps in one worker); keep only a truly trivial one-line or "
     "single-step change inline. Planning, coordination and verification may "

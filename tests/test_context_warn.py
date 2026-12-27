@@ -100,8 +100,9 @@ class TestContextWarn(unittest.TestCase):
         self.assertIn("baseline 60000", self._msg(self._run()))
         self._write_transcript(60000, 110000, 140000)
         msg = self._msg(self._run())
-        self.assertIn("handoff note", msg)
-        self.assertIn("new session", msg)
+        self.assertIn("context-warn", msg)
+        self.assertIn("not a stop signal", msg)
+        self.assertNotIn("continue in a new session", msg)
         # handoff already emitted: small growth is silent
         self._write_transcript(60000, 110000, 140000, 145000)
         self.assertEqual(self._msg(self._run()), "")

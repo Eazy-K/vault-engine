@@ -128,6 +128,9 @@ def load_hook():
     return mod
 
 
+WARN_AFTER = load_hook().WARN_AFTER
+
+
 class TestDelegationWarn(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -153,40 +156,42 @@ class TestDelegationWarn(unittest.TestCase):
         return subprocess.run([sys.executable, str(SCRIPT)], input=json.dumps(payload),
                                capture_output=True, text=True, env=env)
 
-    def test_first_three_calls_are_silent(self):
-        for _ in range(3):
+    def test_calls_up_to_threshold_are_silent(self):
+        self.assertEqual(WARN_AFTER, 8)
+        for _ in range(WARN_AFTER):
             out = self._run()
             self.assertEqual(out.returncode, 0)
             self.assertEqual(out.stdout.strip(), "")
 
-    def test_warns_once_after_three_calls(self):
-        for _ in range(3):
-            self._run()
-        fourth = self._run()
-        self.assertEqual(fourth.returncode, 0)
-        payload = json.loads(fourth.stdout)
+    def test_warns_once_after_threshold(self):
+        for _ in range(WARN_AFTER):
+            self.assertEqual(self._run().stdout.strip(), "")
+        over = self._run()
+        self.assertEqual(over.returncode, 0)
+        payload = json.loads(over.stdout)
         msg = payload["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(f" {WARN_AFTER + 1}+ inline tool calls", msg)
         self.assertIn("worker-low", msg)
         self.assertIn("worker", msg)
 
         # further calls in the same prompt stay silent (warn once per prompt)
-        fifth = self._run()
-        self.assertEqual(fifth.stdout.strip(), "")
-        sixth = self._run()
-        self.assertEqual(sixth.stdout.strip(), "")
+        second = self._run()
+        self.assertEqual(second.stdout.strip(), "")
+        third = self._run()
+        self.assertEqual(third.stdout.strip(), "")
 
     def test_new_prompt_id_resets_counter(self):
-        for _ in range(4):
+        for _ in range(WARN_AFTER + 1):
             self._run(prompt_id="p1")
-        # new prompt_id: counter resets, so the next 3 calls are silent again
-        for _ in range(3):
+        # new prompt_id: counter resets, so calls up to the threshold are silent again
+        for _ in range(WARN_AFTER):
             out = self._run(prompt_id="p2")
             self.assertEqual(out.stdout.strip(), "")
-        fourth = self._run(prompt_id="p2")
-        self.assertNotEqual(fourth.stdout.strip(), "")
+        over = self._run(prompt_id="p2")
+        self.assertNotEqual(over.stdout.strip(), "")
 
     def test_subagent_calls_are_always_skipped(self):
-        for _ in range(6):
+        for _ in range(WARN_AFTER + 3):
             out = self._run(agent_id="sub-1")
             self.assertEqual(out.returncode, 0)
             self.assertEqual(out.stdout.strip(), "")
@@ -241,14 +246,14 @@ class TestDelegationWarn(unittest.TestCase):
 
     def test_previous_prompt_is_logged_on_prompt_change(self):
         data, env = self._data_env()
-        for _ in range(4):
+        for _ in range(WARN_AFTER + 1):
             self._run(prompt_id="p1", env_extra=env)
         self.assertEqual(self._log(data), [])  # current prompt is not flushed
         self._run(prompt_id="p2", env_extra=env)
         events = self._log(data)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["event"], "orchestrator_prompt")
-        self.assertEqual(events[0]["inline_calls"], 4)
+        self.assertEqual(events[0]["inline_calls"], WARN_AFTER + 1)
         self.assertTrue(events[0]["warned"])
         self.assertEqual(events[0]["session"], self.session_id)
         self.assertIn("ts", events[0])
@@ -262,7 +267,7 @@ class TestDelegationWarn(unittest.TestCase):
                 return sid
         raise AssertionError("no session id found")
 
-    def _ab_run(self, arm, extra=None, calls=4, flush=True):
+    def _ab_run(self, arm, extra=None, calls=WARN_AFTER + 1, flush=True):
         data, env = self._data_env()
         env = dict(env)
         env.update(extra or {})
@@ -274,20 +279,20 @@ class TestDelegationWarn(unittest.TestCase):
         return outs, self._log(data)
 
     def test_ab_silent_arm_never_warns_but_logs(self):
-        outs, events = self._ab_run("silent", calls=6)
+        outs, events = self._ab_run("silent", calls=WARN_AFTER + 3)
         self.assertTrue(all(o.stdout.strip() == "" for o in outs))
         (event,) = events
         self.assertEqual((event["ab_arm"], event["inline_calls"], event["warned"]),
-                         ("silent", 6, False))
+                         ("silent", WARN_AFTER + 3, False))
 
     def test_ab_warn_arm_warns(self):
         outs, events = self._ab_run("warn")
-        self.assertIn("delegation-warn", outs[3].stdout)
+        self.assertIn("delegation-warn", outs[WARN_AFTER].stdout)
         self.assertEqual((events[0]["ab_arm"], events[0]["warned"]), ("warn", True))
 
     def test_ab_off_arm_unchanged(self):
         outs, events = self._ab_run("off")
-        self.assertIn("delegation-warn", outs[3].stdout)
+        self.assertIn("delegation-warn", outs[WARN_AFTER].stdout)
         self.assertEqual(events[0]["ab_arm"], "off")
 
     def test_event_has_engine_version_cwd_and_optional_lab(self):
@@ -322,17 +327,17 @@ class TestDelegationWarn(unittest.TestCase):
 
     def test_read_tools_never_warn_and_are_tallied_as_read_calls(self):
         data, env = self._data_env()
-        for _ in range(6):
+        for _ in range(WARN_AFTER + 3):
             self.assertEqual(self._run(tool_name="Read", env_extra=env).stdout.strip(), "")
         self._run(tool_name="Stop", event="Stop", env_extra=env)
         (event,) = self._log(data)
         self.assertEqual((event["inline_calls"], event["read_calls"], event["warned"]),
-                         (0, 6, False))
+                         (0, WARN_AFTER + 3, False))
 
-    def test_four_edits_warn_on_the_fourth(self):
-        outs = [self._run(tool_name="Edit") for _ in range(4)]
-        self.assertTrue(all(o.stdout.strip() == "" for o in outs[:3]))
-        self.assertIn("delegation-warn", outs[3].stdout)
+    def test_edits_warn_only_past_threshold(self):
+        outs = [self._run(tool_name="Edit") for _ in range(WARN_AFTER + 1)]
+        self.assertTrue(all(o.stdout.strip() == "" for o in outs[:WARN_AFTER]))
+        self.assertIn("delegation-warn", outs[WARN_AFTER].stdout)
 
     def _counted(self, tool, command=None):
         """True if one call of this tool/command is counted as inline (via the event)."""
@@ -353,7 +358,7 @@ class TestDelegationWarn(unittest.TestCase):
         self.assertTrue(self._counted("Write"))
 
     def test_delegation_tools_never_count(self):
-        for _ in range(6):  # delegating never counts
+        for _ in range(WARN_AFTER + 3):  # delegating never counts
             self.assertEqual(self._run(prompt_id="b", tool_name="Agent").stdout.strip(), "")
             self.assertEqual(self._run(prompt_id="b", tool_name="Task").stdout.strip(), "")
 
@@ -364,14 +369,14 @@ class TestDelegationWarn(unittest.TestCase):
 
     def test_stop_flushes_last_prompt_once(self):
         data, env = self._data_env()
-        for _ in range(4):
+        for _ in range(WARN_AFTER + 1):
             self._run(prompt_id="p1", env_extra=env)
         stop = self._run(prompt_id="p1", env_extra=env, event="Stop")
         self.assertEqual((stop.returncode, stop.stdout.strip()), (0, ""))
         events = self._log(data)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["event"], "orchestrator_prompt")
-        self.assertEqual(events[0]["inline_calls"], 4)
+        self.assertEqual(events[0]["inline_calls"], WARN_AFTER + 1)
         self.assertTrue(events[0]["warned"])
         self._run(prompt_id="p1", env_extra=env, event="Stop")  # no double log
         self._run(prompt_id="p2", env_extra=env)  # nothing pending to flush
