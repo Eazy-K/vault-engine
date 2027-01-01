@@ -15,6 +15,9 @@ sys.path.insert(0, str(TOOLS))
 import decision_shadow as shadow
 
 CASE = {"goal": "poster speed", "options": [["green", "speed"], ["blue ink", "higher contrast"]]}
+CHECKED = dict(CASE, presentation=["green", "blue ink"])
+FOUR = dict(CASE, options=CASE["options"] + [["orange", "warmth"], ["silver", "shine"]],
+            presentation=["green", "blue ink", "orange", "silver"])
 ADR = """# Poster
 Date: 2023-02-01
 Status: Accepted
@@ -36,17 +39,135 @@ class Shadow(unittest.TestCase):
         (self.root / "decisions").mkdir()
         (self.root / "decisions" / "poster.md").write_text(ADR, encoding="utf-8")
         self.start = self.call("start")
-        shadow.g.log_usage(self.paths, {"event": "context", "task": "abc123", "project": "studio"})
+        shadow.g.log_usage(self.paths, {"event": "context", "task": "abc123", "project": "studio",
+                                        "project_source": "flag"})
 
     def call(self, *args):
         return shadow.execute(self.paths, *args)
 
-    def add(self, key="abc123-1", case=CASE):
+    def add(self, key="abc123-1", case=CHECKED):
         return self.call("predict", key, case)
+
+    def test_automatic_project_cannot_supply_comparison_evidence(self):
+        shadow.g.log_usage(self.paths, {"event": "context", "task": "aaa111",
+                                        "project": "a", "project_source": "root"})
+        with patch.object(shadow.dm, "current_notes", side_effect=AssertionError("unscoped read")):
+            self.add("aaa111-1", CASE)
+        self.call("resolve", "aaa111-1", {"choice": 1})
+        self.assertEqual(self.call("status")["results"]["n"], 0)
+        for i, (source, project) in enumerate([("root", "a"), ("map", "b"), ("none", None),
+                                               (None, "b"), ("flag", ""), ("flag", "../b")]):
+            task = f"aaa2{i:02d}"
+            shadow.g.log_usage(self.paths, {"event": "context", "task": task,
+                                            "project": project, "project_source": source})
+            with self.subTest(source=source, project=project), self.assertRaisesRegex(ValueError, "--project"):
+                self.add(task + "-1", FOUR)
+        self.assertEqual(self.call("status")["pending"], 0)
+
+    def test_three_recorded_options_without_presentation_do_not_score(self):
+        self.add(case=dict(CASE, options=FOUR["options"][:3]))
+        self.call("resolve", "abc123-1", {"choice": 3})
+        report = self.call("status")
+        self.assertEqual(report["results"]["n"], 0)
+        self.assertEqual(report["validated"]["n"], 0)
+        self.assertEqual(report["unverified"], 1)
+
+    def test_fourth_choice_uses_the_order_sent_to_presentation(self):
+        shadow.g.log_usage(self.paths, {"event": "context", "task": "bbb222",
+                                        "project": "b", "project_source": "flag"})
+        result = self.add("bbb222-1", FOUR)
+        self.assertEqual(result["options"], FOUR["presentation"])
+        self.call("resolve", "bbb222-1", {"choice": 4})
+        with shadow.database(self.paths) as db:
+            row = db.execute("SELECT question,choice FROM forecast JOIN outcome USING(id)").fetchone()
+            self.assertEqual(json.loads(row["question"])["options"][row["choice"] - 1][0], "silver")
+        self.assertEqual(self.call("status")["validated"]["n"], 1)
+
+    def test_mismatch_never_seals_or_reorders_the_question(self):
+        labels = FOUR["presentation"]
+        for presentation in [labels[:-1], labels[::-1], labels[:3] + ["gray"], labels + ["extra"],
+                             labels[:3] + ["orange"], labels[:3] + ["silver "], None, "silver", [1]]:
+            with self.subTest(presentation=presentation), self.assertRaisesRegex(ValueError, "presentation"):
+                self.add(case=dict(FOUR, presentation=presentation))
+        with self.assertRaisesRegex(ValueError, "presentation"):
+            self.add(case=dict(FOUR, options=FOUR["options"][:3]))
+        with self.assertRaisesRegex(ValueError, "presentation"):
+            self.add(case=dict(FOUR, options=FOUR["options"][:3] + [[" silver", "shine"]]))
+        with self.assertRaisesRegex(ValueError, "distinct option"):
+            self.add(case=dict(FOUR, options=FOUR["options"][:3] + [["Orange", "shine"]],
+                               presentation=labels[:3] + ["Orange"]))
+        self.assertEqual(self.call("status")["pending"], 0)
+
+    def test_legacy_seals_and_scores_stay_separate(self):
+        with shadow.database(self.paths, write=True) as db:
+            prediction = json.dumps(shadow.predict(CASE))
+            old = ("def456-1", "old", "", shadow.now(), json.dumps(CASE), prediction, prediction, "[]")
+            db.execute("INSERT INTO forecast VALUES (?,?,?,?,?,?,?,?)", old)
+        self.call("resolve", "def456-1", {"choice": 1})
+        legacy = self.call("status")["results"]
+        self.assertEqual(legacy["baseline"]["correct"], 1)
+        self.add()
+        self.call("resolve", "abc123-1", {"choice": 2})
+        self.assertEqual(self.add("abc123-2", dict(CASE, goal="another poster")), {"sealed": "abc123-2"})
+        self.call("resolve", "abc123-2", {"choice": 1})
+        report = self.call("status")
+        self.assertEqual(report["method"], "term-support-v1")
+        self.assertEqual(report["results"], legacy)
+        self.assertEqual((report["validated"]["n"], report["unverified"], report["resolved"]), (1, 1, 3))
+        with shadow.database(self.paths) as db:
+            self.assertEqual(tuple(db.execute("SELECT * FROM forecast WHERE id='def456-1'").fetchone()), old)
+
+    def test_unverified_counts_toward_stop_but_neither_checkpoint(self):
+        with shadow.database(self.paths, write=True) as db:
+            prediction = json.dumps(shadow.predict(CASE))
+            for i in range(1, 31):
+                key = f"def456-{i}"
+                db.execute("INSERT INTO forecast VALUES (?,?,?,?,?,?,?,?)",
+                           (key, key, "", shadow.now(), json.dumps(CASE), prediction, prediction, "[]"))
+                db.execute("INSERT INTO outcome VALUES (?,?,?,?,?)", (key, shadow.now(), 1, None, None))
+        before = self.call("status")
+        self.add()
+        self.call("resolve", "abc123-1", {"choice": 2})
+        for i in range(2, 21):
+            self.add(f"abc123-{i}", dict(CASE, goal=f"poster {i}"))
+            self.call("resolve", f"abc123-{i}", {"choice": 1})
+        after = self.call("status")
+        self.assertFalse(after["active"])
+        self.assertEqual((after["resolved"], after["unverified"], after["validated"]["n"]), (50, 19, 1))
+        self.assertEqual(after["results"], before["results"])
+        self.assertEqual(after["first_30"], before["first_30"])
+        self.assertNotIn("validated_first_30", after)
+
+    def test_cli_explicit_project_overrides_working_folder(self):
+        (self.root / "decisions" / "poster.md").unlink()
+        for project in ("a", "b", "c"):
+            folder = self.root / "projects" / project
+            folder.mkdir(parents=True)
+            content = ADR if project == "b" else ADR.replace("blue ink", "orange")
+            (folder / "poster.md").write_text("---\ntype: adr\n---\n" + content, encoding="utf-8")
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        cwd = Path(work.name).resolve() / "a"
+        cwd.mkdir()
+        (self.root / ".graph" / "machine.json").write_text(
+            json.dumps({"project_roots": [str(cwd.parent)]}), encoding="utf-8")
+        self.assertEqual(shadow.g.resolve_project(cwd, self.paths), ("a", [], "root"))
+        env = dict(os.environ, VAULT_DATA=str(self.root), PYTHONUTF8="1", HOME=str(self.root),
+                   USERPROFILE=str(self.root), CODEX_HOME=str(self.root / ".codex"))
+        text = subprocess.check_output([sys.executable, str(TOOLS / "graph.py"), "context", "poster",
+                                        "--project", "b", "--no-semantic"], cwd=cwd, env=env, encoding="utf-8")
+        task = re.search(r"reinforce --task ([0-9a-f]{6}) -->\s*$", text)[1]
+        self.assertIn("context --project", text)
+        self.assertIn('"presentation"', text)
+        self.add(task + "-1", FOUR)
+        with shadow.database(self.paths) as db:
+            row = db.execute("SELECT * FROM forecast").fetchone()
+            self.assertEqual([r[0] for r in json.loads(row["sources"])], ["projects/b/poster.md"])
+            self.assertEqual([json.loads(row[arm])["choice"] for arm in ("baseline", "memory")], [1, 2])
 
     def test_sealed_pair_and_independent_reason_scoring(self):
         with patch("socket.socket", side_effect=AssertionError("unexpected network")):
-            self.assertEqual(self.add(), {"sealed": "abc123-1"})
+            self.assertEqual(self.add(), {"sealed": "abc123-1", "options": CHECKED["presentation"]})
             before = self.call("status")
             self.assertEqual((before["pending"], before["resolved"]), (1, 0))
             self.assertNotIn("contrast", json.dumps(before))
@@ -58,7 +179,7 @@ class Shadow(unittest.TestCase):
                 self.assertIn("confidence", b)
                 self.assertIn("poster.md", row["sources"])
             self.call("resolve", "abc123-1", {"choice": 2, "reason": "better contrast", "matches": [2]})
-            after = self.call("status")["results"]
+            after = self.call("status")["validated"]
             self.assertEqual(after["memory_only_correct"], 1)
             self.assertEqual(after["memory"]["both"], 1)
             self.assertEqual(after["baseline"]["reason"], 0)
@@ -76,21 +197,22 @@ class Shadow(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.add(case=dict(CASE, goal="changed"))
         with self.assertRaises(ValueError):
-            self.add("abc123-2", dict(CASE, options=CASE["options"][::-1]))
+            self.add("abc123-2", dict(CASE, options=CASE["options"][::-1],
+                                      presentation=CHECKED["presentation"][::-1]))
         shadow.g.log_usage(self.paths, {"event": "reinforce", "task": "abc123"})
         with self.assertRaises(ValueError):
             self.add("abc123-3", dict(CASE, goal="new poster"))
         self.call("resolve", "abc123-1", {"choice": 1})
         with self.assertRaises(ValueError):
             self.call("resolve", "abc123-1", {"choice": 2})
-        self.assertEqual(self.call("status")["results"]["with_reason"], 0)
+        self.assertEqual(self.call("status")["validated"]["with_reason"], 0)
 
     def test_missing_and_different_reasons_and_other(self):
         self.add()
         self.call("resolve", "abc123-1", {"choice": 0})
-        self.add("abc123-2", dict(CASE, goal="poster speed again"))
+        self.add("abc123-2", dict(CHECKED, goal="poster speed again"))
         self.call("resolve", "abc123-2", {"choice": 2, "reason": "price", "matches": []})
-        r = self.call("status")["results"]
+        r = self.call("status")["validated"]
         self.assertEqual((r["n"], r["other"], r["with_reason"]), (2, 1, 1))
         self.assertEqual((r["memory"]["correct"], r["memory"]["both"]), (1, 0))
 
@@ -142,7 +264,7 @@ class Shadow(unittest.TestCase):
 
     def test_non_utf8_note_does_not_stop_a_forecast(self):
         (self.root / "decisions" / "old.md").write_bytes(b"# Eski not \xfe\xdd\n")
-        self.assertEqual(self.add(), {"sealed": "abc123-1"})
+        self.assertEqual(self.add()["sealed"], "abc123-1")
 
     def test_future_evidence_and_ties(self):
         (self.root / "decisions" / "poster.md").write_text(ADR.replace("2023", "2999"), encoding="utf-8")
@@ -160,13 +282,13 @@ class Shadow(unittest.TestCase):
     def test_first_30_frozen_stop_after_50_no_reset(self):
         for i in range(1, 51):
             key = "abc123-" + str(i)
-            self.add(key, dict(CASE, goal="poster speed " + str(i)))
+            self.add(key, dict(CHECKED, goal="poster speed " + str(i)))
             r = self.call("resolve", key, {"choice": 1 if i <= 30 else 2})
             if i in (30, 50):
                 self.assertEqual(r["checkpoint"], i)
         final = self.call("status")
-        self.assertEqual(final["first_30"]["baseline"]["correct"], 30)
-        self.assertEqual(final["results"]["memory"]["correct"], 20)
+        self.assertEqual(final["validated_first_30"]["baseline"]["correct"], 30)
+        self.assertEqual(final["validated"]["memory"]["correct"], 20)
         self.assertFalse(self.call("start")["active"])
         self.assertFalse(shadow.context_hint(self.paths, "def456", "graph"))
         with self.assertRaises(ValueError):

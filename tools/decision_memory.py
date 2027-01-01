@@ -205,12 +205,15 @@ def terms(text):
     return words
 
 
+def in_scope(source, project):
+    return not project or not source.startswith("projects/") or source.startswith(f"projects/{project}/")
+
+
 def rank(records, query, project=None, limit=3):
     """Rank by discriminative shared words. Project alone cannot create a match."""
     q = terms(query)
     docs = [(r, terms(" ".join((r.title, r.choice, r.reason, r.rejected, r.exceptions, r.goal))))
-            for r in records if not project or not r.source.startswith("projects/")
-            or r.source.startswith(f"projects/{project}/")]
+            for r in records if in_scope(r.source, project)]
     counts = Counter(w for _, words in docs for w in words & q)
     scored = []
     for r, words in docs:
@@ -282,10 +285,11 @@ def collect(notes, before=None, memory_only=False):
             yield r
 
 
-def current_notes(root):
+def current_notes(root, *, project=None):
     return {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8-sig", errors="replace")
             for p in sorted(root.rglob("*.md"))
-            if eligible(p.relative_to(root).as_posix()) and p.resolve().is_relative_to(root.resolve())}
+            if in_scope(p.relative_to(root).as_posix(), project)
+            and eligible(p.relative_to(root).as_posix()) and p.resolve().is_relative_to(root.resolve())}
 
 
 def run(args):

@@ -122,6 +122,17 @@ Kolay okunuyor.
         self.assertEqual(len(dm.rank(records, "öyküsünü", "a")), 1)
         self.assertFalse(dm.rank(records, "unrelated", "a"))
 
+    def test_scoped_loading_skips_other_project_files(self):
+        for name in ("projects/b/log.md", "projects/beta/log.md", "decisions/print.md"):
+            path = self.root / name
+            path.parent.mkdir(parents=True)
+            path.write_text(ADR, encoding="utf-8")
+        with patch.object(Path, "read_text", autospec=True, return_value=ADR) as read:
+            notes = dm.current_notes(self.root, project="b")
+        self.assertEqual(set(notes), {"projects/b/log.md", "decisions/print.md"})
+        self.assertEqual(read.call_count, 2)
+        self.assertEqual(len(dm.current_notes(self.root)), 3)
+
     def test_cli_no_history_or_writes(self):
         parser = argparse.ArgumentParser()
         dm.register(parser.add_subparsers())

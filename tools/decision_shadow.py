@@ -101,10 +101,13 @@ def context_hint(paths, task, command):
     except Exception:  # a foreign or damaged database must never break `context`
         return "<!-- Local shadow study unavailable. Skip recording. -->"
     previous = (" Pending in this session: " + ", ".join(ids) + ".") if ids else ""
-    return (f"<!-- Local shadow study. Only for a NEW genuine user choice, BEFORE asking, "
-            f"pipe sanitized UTF-8 JSON " '{"goal":"neutral goal","options":[["A","benefit A"],'
-            '["B","benefit B"]]} ' f"to {command} shadow predict {task}-1 (increment suffix). "
-            "Use actual option labels and one distinct benefit each. No history in input, "
+    return (f"<!-- Local shadow study. Only for a NEW genuine user choice with an explicit "
+            "context --project for that decision. Skip if uncertain. BEFORE asking, "
+            'pipe sanitized UTF-8 JSON {"goal":"neutral goal","options":[["A","benefit A"],'
+            '["B","benefit B"]],"presentation":["A","B"]} '
+            f"to {command} shadow predict {task}-1 (increment suffix). "
+            "Take presentation from the outgoing question in order. Send the returned options unchanged. "
+            "Skip if unavailable or changed. No history in input, "
             "sensitive data, extra questions, backfills, or reading forecasts. "
             'After explicit reply pipe {"choice":1,"reason":"stated why","matches":[1]} to '
             f"{command} shadow resolve ID. 1-based, 0=other. List only benefits explicitly cited "
@@ -121,8 +124,8 @@ def clean(value):
 
 
 def question(payload):
-    if set(payload) != {"goal", "options"}:
-        raise ValueError("expected goal and options only")
+    if set(payload) not in ({"goal", "options"}, {"goal", "options", "presentation"}):
+        raise ValueError("expected goal, options and optional presentation")
     options = payload["options"]
     if (not isinstance(options, list) or not 2 <= len(options) <= 8
             or not all(isinstance(o, list) and len(o) == 2 for o in options)):
@@ -132,7 +135,15 @@ def question(payload):
         raise ValueError("use distinct option labels")
     if len({g.normalize_token(reason) for _, reason in pairs}) != len(pairs):
         raise ValueError("use distinct benefits for blind scoring")
-    return {"goal": clean(payload["goal"]), "options": pairs}
+    case = {"goal": clean(payload["goal"]), "options": pairs}
+    if "presentation" in payload:
+        labels = [label for label, _ in pairs]
+        if payload["presentation"] != labels or [label for label, _ in options] != labels:
+            raise ValueError("presentation must match every option label exactly and in order")
+        case["input_status"] = "validated"
+    else:
+        case["input_status"] = "unverified"
+    return case
 
 
 def support(text, words):
@@ -176,21 +187,29 @@ def forecast(db, paths, key, payload):
             < datetime.fromisoformat(study["started"]).replace(microsecond=0)):
         raise ValueError("use a new open context task from this study")
     project = contexts[0].get("project")
+    validated = case["input_status"] == "validated"
+    if validated and (contexts[0].get("project_source") != "flag" or not g._valid_project_name(project)):
+        raise ValueError("pin the decision project with context --project or skip recording")
     labels = sorted(g.normalize_token(label) for label, _ in case["options"])
     fingerprint = digest(json.dumps([project, g.normalize_token(case["goal"]), labels]))
     if db.execute("SELECT 1 FROM forecast WHERE id=? OR fingerprint=?", (key, fingerprint)).fetchone():
         raise ValueError("already recorded; first forecast is final")
     baseline = predict(case)
-    records = dm.collect(dm.current_notes(paths.data), date.today(),
-                         g.runtime_profile(paths.data) == "memory")
-    query = case["goal"] + " " + " ".join(label for label, _ in case["options"])
-    selected = dm.rank([r for r in records if r.evidence != "inferred"], query, project, 3)
+    selected = []
+    if validated:
+        records = dm.collect(dm.current_notes(paths.data, project=project), date.today(),
+                             g.runtime_profile(paths.data) == "memory")
+        query = case["goal"] + " " + " ".join(label for label, _ in case["options"])
+        selected = dm.rank([r for r in records if r.evidence != "inferred"], query, project, 3)
     memory = predict(case, selected)
     sources = [(r.source, r.line, r.date, r.evidence) for r in selected]
     db.execute("INSERT INTO forecast VALUES (?,?,?,?,?,?,?,?)",
                (key, fingerprint, session_key(), now(), json.dumps(case), json.dumps(baseline),
                 json.dumps(memory), json.dumps(sources)))
-    return {"sealed": key}
+    result = {"sealed": key}
+    if validated:
+        result["options"] = [label for label, _ in case["options"]]
+    return result
 
 
 def resolve(db, key, payload):
@@ -257,11 +276,25 @@ def report(db):
     result = state(db)
     result["pending"] = db.execute(
         "SELECT count(*) FROM forecast LEFT JOIN outcome USING(id) WHERE recorded IS NULL").fetchone()[0]
-    rows = db.execute("SELECT baseline,memory,sources,choice,matches FROM outcome "
-                      "JOIN forecast USING(id) ORDER BY outcome.rowid").fetchall()
-    result["results"] = totals(rows)
-    if len(rows) >= CHECKPOINT:
-        result["first_30"] = totals(rows[:CHECKPOINT])
+    rows = db.execute("SELECT question,baseline,memory,sources,choice,matches FROM outcome "
+                      "JOIN forecast USING(id) ORDER BY outcome.rowid")
+    # Only pre-validation seals lack the marker. Never infer validation for old records.
+    legacy, validated = [], []
+    result["unverified"] = 0
+    for row in rows:
+        case = json.loads(row["question"])
+        if "input_status" not in case:
+            legacy.append(row)
+        elif case["input_status"] == "validated":
+            validated.append(row)
+        else:
+            result["unverified"] += 1
+    result["results"] = totals(legacy)
+    result["validated"] = totals(validated)
+    if len(legacy) >= CHECKPOINT:
+        result["first_30"] = totals(legacy[:CHECKPOINT])
+    if len(validated) >= CHECKPOINT:
+        result["validated_first_30"] = totals(validated[:CHECKPOINT])
     return result
 
 
