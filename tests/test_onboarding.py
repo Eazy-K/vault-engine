@@ -965,6 +965,27 @@ class TestDoctor(unittest.TestCase):
     def _doctor_on_dev(self) -> str:
         return self._doctor_full(("dev", "main"))
 
+    def test_merge_deny_warning_follows_claude_template(self):
+        import user_config
+        settings = self.home / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        settings.write_text("{}", encoding="utf-8")
+        template = self.data / user_config.SETTINGS_SRC
+        template.parent.mkdir(parents=True)
+        rule = "Bash(gh pr merge:*)"
+        warning = "permissions.deny lacks " + rule
+        with mock.patch.dict(sys.modules, {"user_config": user_config}):
+            self.assertNotIn(warning, self._doctor_full())
+            template.write_text(json.dumps({"permissions": {"deny": ["Bash(other:*)"]}}),
+                                encoding="utf-8")
+            self.assertNotIn(warning, self._doctor_full())
+            policy = json.dumps({"permissions": {"deny": [rule]}})
+            template.write_text(policy, encoding="utf-8-sig")
+            self.assertIn(warning, self._doctor_full())
+            self.assertEqual(settings.read_text(encoding="utf-8"), "{}")
+            settings.write_text(policy, encoding="utf-8")
+            self.assertIn("deny rule for gh pr merge present", self._doctor_full())
+
     def test_dev_channel_warns_with_the_switch_to_stable_command(self):
         out = self._doctor_on_dev()
         line = next(l for l in out.splitlines() if "channel: dev" in l)

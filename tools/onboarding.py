@@ -1709,6 +1709,7 @@ def cmd_doctor(args: argparse.Namespace) -> None:
 
     claude_hooks = sys.modules.get("claude_hooks")
     models = sys.modules.get("models")
+    user_config = sys.modules.get("user_config")
     memory_only = g.read_install_profile(data) == "memory"
     bad_profile = g.invalid_profile_message(data)
     if bad_profile:
@@ -1720,6 +1721,10 @@ def cmd_doctor(args: argparse.Namespace) -> None:
                       "vault-pointer hook; to enable the rest: "
                       f"{_graph_cmd('init <data> --profile full')}, then "
                       f"{_graph_cmd('update --all --apply-agents')})")
+    require_merge_deny = False
+    if not memory_only and claude_hooks is not None and user_config is not None and data is not None:
+        template = user_config.resolve_source(g.Paths(g.ENGINE, data), user_config.SETTINGS_SRC)
+        require_merge_deny = template is not None and claude_hooks.has_merge_deny(template)
     for claude_dir, source in claude_dirs.sources(data):
         settings = claude_dir / "settings.json"
         check("OK", f"Claude config dir: {claude_dir} ({source})")
@@ -1765,7 +1770,8 @@ def cmd_doctor(args: argparse.Namespace) -> None:
             check(*claude_hooks.read_guard_status(settings))
             check(*claude_hooks.budget_guard_status(settings))
             check(*claude_hooks.merge_permission_status(settings))
-            check(*claude_hooks.deny_permission_status(settings))
+            if require_merge_deny:
+                check(*claude_hooks.deny_permission_status(settings))
         if models is not None and data is not None:
             result = models.status(data, settings, claude_dir / "agents")
             if result is not None:
@@ -1808,7 +1814,6 @@ def cmd_doctor(args: argparse.Namespace) -> None:
             check(*hooks_result)
             if hooks_result[0] == "OK":  # nothing to trust until the entry is installed
                 check(*codex_hooks.trust_status(hook_list=codex_hooks.MEMORY_HOOK_LIST))
-        user_config = sys.modules.get("user_config")
         if user_config is not None and data is not None:
             try:
                 for result in user_config.pointer_statuses(g.Paths(g.ENGINE, data)):
@@ -1841,7 +1846,6 @@ def cmd_doctor(args: argparse.Namespace) -> None:
             check("WARN", f"Python {sys.version.split()[0]}: Codex config.toml user-config items "
                           "need Python 3.11+ (tomllib); manual: install Python 3.11 or newer")
 
-        user_config = sys.modules.get("user_config")
         if user_config is not None and data is not None:
             try:
                 for result in user_config.statuses(g.Paths(g.ENGINE, data)):
