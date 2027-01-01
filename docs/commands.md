@@ -158,12 +158,26 @@ on the agent following it. There is no conversation watcher, network call or mod
 Only record a choice the user actually needs to make. Never prompt for the study, include identifying
 details, reconstruct an old prediction, show the forecast or treat it as authorization.
 
-1. Before asking, pipe a UTF-8 JSON object to `shadow predict abc123-1`. Replace `abc123` with
-   the current open task ID. Increment the suffix for each new decision. Use a neutral goal and the
-   real options with one distinct plausible benefit each. Keep personal history out of this input.
-   Example input is `{"goal":"print a poster quickly","options":[["draft","quick delivery"],["proof","accurate colors"]]}`.
-   Both forecasts are committed together. Only the case ID comes back.
-2. After an explicit choice, pipe `{"choice":2,"reason":"color fidelity","matches":[2]}` to
+1. Use the open task from `context "poster" --project print` for a decision about the print
+   project, even when working in a different directory. Skip if the project is uncertain.
+   Automatic detection and a secondary project cannot substitute for the explicit flag.
+   Both the note path and its resolved target must fall within the project or vault-wide scope.
+2. Before asking, pipe a UTF-8 JSON object to `shadow predict abc123-1`. Replace `abc123` with
+   the task ID. Increment the suffix for each new decision. Use a neutral goal and two to eight
+   distinct labels with a distinct plausible benefit each. Keep personal history out of this input.
+   Pass the exact ordered labels from the outgoing question as `presentation`.
+
+   ```json
+   {"goal":"print a poster quickly","options":[["draft","quick delivery"],["proof","accurate colors"]],"presentation":["draft","proof"]}
+   ```
+
+   Both `predict` and `resolve` reject duplicate JSON fields before writing anything.
+   A count, text or order mismatch rejects the request before sealing. Both forecasts are committed
+   together. The response `{"sealed":"abc123-1","options":["draft","proof"]}` supplies the ordered
+   labels from that same record. Send those options unchanged. This checks the outgoing payload
+   only. It cannot confirm what appeared on screen. If the list is unavailable, skip recording.
+   If it changes after sealing, leave the case pending.
+3. After an explicit choice, pipe `{"choice":2,"reason":"color fidelity","matches":[2]}` to
    `shadow resolve abc123-1`. Indices start at one. Use zero for an explicit choice outside
    the offered options. The recording agent labels which proposed benefits the user explicitly
    cited without seeing either forecast. Use an empty list for an unrelated reason.
@@ -178,7 +192,13 @@ the question may already have prior context, so this cannot estimate the effect 
 
 The report counts correct choices, reason matches and joint hits separately. Divide the last two
 by `with_reason`. Compare paired wins and losses and check how often evidence was available.
-The first 30 explicit answers remain a separate checkpoint. Recording stops at 50 answers.
+The original `results` and `first_30` cover only seals made before input validation. New checked
+answers have separate `validated` and `validated_first_30` totals. Each first-30 summary appears
+when that group has 30 answers. The lexical method remains `term-support-v1`.
+Older callers may omit `presentation` and receive just the sealed ID. Such new cases skip evidence
+retrieval and count only as `unverified` once answered. They contribute to neither score series.
+The study-wide review at 30 and stop at 50 still count every explicit answer, including unverified
+answers. Rejected requests and unanswered questions consume no answer slots.
 Replaying a key cannot replace its prediction or outcome. The local clock and timely agent entry
 matter for this protocol. The database is editable by its owner.
 

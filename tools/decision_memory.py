@@ -205,12 +205,15 @@ def terms(text):
     return words
 
 
+def in_scope(source, project):
+    return not project or not source.startswith("projects/") or source.startswith(f"projects/{project}/")
+
+
 def rank(records, query, project=None, limit=3):
     """Rank by discriminative shared words. Project alone cannot create a match."""
     q = terms(query)
     docs = [(r, terms(" ".join((r.title, r.choice, r.reason, r.rejected, r.exceptions, r.goal))))
-            for r in records if not project or not r.source.startswith("projects/")
-            or r.source.startswith(f"projects/{project}/")]
+            for r in records if in_scope(r.source, project)]
     counts = Counter(w for _, words in docs for w in words & q)
     scored = []
     for r, words in docs:
@@ -282,10 +285,22 @@ def collect(notes, before=None, memory_only=False):
             yield r
 
 
-def current_notes(root):
-    return {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8-sig", errors="replace")
-            for p in sorted(root.rglob("*.md"))
-            if eligible(p.relative_to(root).as_posix()) and p.resolve().is_relative_to(root.resolve())}
+def current_notes(root, *, project=None):
+    root = root.resolve()
+    notes = {}
+    for path in sorted(root.rglob("*.md")):
+        source = path.relative_to(root).as_posix()
+        if not in_scope(source, project) or not eligible(source):
+            continue
+        # A file symlink or parent junction can point into another project.
+        try:
+            target = path.resolve(strict=True)
+            actual = target.relative_to(root).as_posix()
+        except (OSError, RuntimeError, ValueError):
+            continue  # missing, cyclic or outside the vault
+        if target.is_file() and in_scope(actual, project) and eligible(actual):
+            notes[source] = target.read_text(encoding="utf-8-sig", errors="replace")
+    return notes
 
 
 def run(args):
@@ -300,7 +315,7 @@ def run(args):
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
             raise SystemExit(f"cannot read historical snapshot: {exc}") from exc
     else:
-        notes = current_notes(root)
+        notes = current_notes(root, project=args.project if args.query else None)
     records = list(collect(notes, args.before, g.runtime_profile(root) == "memory"))
     try:
         for path in args.conversation:
