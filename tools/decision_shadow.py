@@ -316,6 +316,13 @@ def execute(paths, action, key=None, payload=None):
         return report(db)
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return fields
+
+
 def run(args):
     try:
         payload = None
@@ -323,7 +330,7 @@ def run(args):
             raw = sys.stdin.buffer.read(8193)
             if len(raw) > 8192:
                 raise ValueError("use a short UTF-8 JSON object")
-            payload = json.loads(raw.decode("utf-8-sig"))
+            payload = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_fields)
         result = execute(g.default_paths(), args.action, getattr(args, "key", None), payload)
         print(json.dumps(result, indent=2))
     except (OSError, sqlite3.Error, UnicodeError, json.JSONDecodeError, KeyError) as exc:

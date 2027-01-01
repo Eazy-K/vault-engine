@@ -133,6 +133,35 @@ Kolay okunuyor.
         self.assertEqual(read.call_count, 2)
         self.assertEqual(len(dm.current_notes(self.root)), 3)
 
+    def test_linked_note_cannot_cross_project_scope(self):
+        b = self.root / "projects" / "b"
+        c = self.root / "projects" / "c"
+        b.mkdir(parents=True)
+        c.mkdir()
+        target = c / "poster.md"
+        target.write_text(ADR.replace("keywords:", "type: adr\nkeywords:"), encoding="utf-8")
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(c), str(b / "shared"))
+            alias = b / "shared" / target.name
+        else:
+            alias = b / target.name
+            alias.symlink_to(target)
+        self.assertEqual(alias.resolve(), target)
+        with self.subTest(reader="shadow"):
+            with patch.object(Path, "read_text", autospec=True, return_value=ADR) as read:
+                self.assertEqual(dm.current_notes(self.root, project="b"), {})
+                read.assert_not_called()
+        with self.subTest(reader="decisions"):
+            parser = argparse.ArgumentParser()
+            dm.register(parser.add_subparsers())
+            out = io.StringIO()
+            with patch.object(dm.g, "default_paths", return_value=argparse.Namespace(data=self.root)), \
+                    redirect_stdout(out):
+                dm.run(parser.parse_args(["decisions", "printing", "--project", "b"]))
+            self.assertEqual(json.loads(out.getvalue())["records"], [])
+        self.assertIn("projects/c/poster.md", dm.current_notes(self.root, project="c"))
+
     def test_cli_no_history_or_writes(self):
         parser = argparse.ArgumentParser()
         dm.register(parser.add_subparsers())

@@ -286,10 +286,21 @@ def collect(notes, before=None, memory_only=False):
 
 
 def current_notes(root, *, project=None):
-    return {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8-sig", errors="replace")
-            for p in sorted(root.rglob("*.md"))
-            if in_scope(p.relative_to(root).as_posix(), project)
-            and eligible(p.relative_to(root).as_posix()) and p.resolve().is_relative_to(root.resolve())}
+    root = root.resolve()
+    notes = {}
+    for path in sorted(root.rglob("*.md")):
+        source = path.relative_to(root).as_posix()
+        if not in_scope(source, project) or not eligible(source):
+            continue
+        # A file symlink or parent junction can point into another project.
+        try:
+            target = path.resolve(strict=True)
+            actual = target.relative_to(root).as_posix()
+        except (OSError, RuntimeError, ValueError):
+            continue  # missing, cyclic or outside the vault
+        if target.is_file() and in_scope(actual, project) and eligible(actual):
+            notes[source] = target.read_text(encoding="utf-8-sig", errors="replace")
+    return notes
 
 
 def run(args):
@@ -304,7 +315,7 @@ def run(args):
         except (OSError, ValueError, subprocess.CalledProcessError) as exc:
             raise SystemExit(f"cannot read historical snapshot: {exc}") from exc
     else:
-        notes = current_notes(root)
+        notes = current_notes(root, project=args.project if args.query else None)
     records = list(collect(notes, args.before, g.runtime_profile(root) == "memory"))
     try:
         for path in args.conversation:

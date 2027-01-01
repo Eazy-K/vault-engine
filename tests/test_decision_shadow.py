@@ -294,6 +294,27 @@ class Shadow(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.add("abc123-51")
 
+    def test_cli_rejects_duplicate_fields_before_writing(self):
+        env = dict(os.environ, VAULT_DATA=str(self.root), PYTHONUTF8="1", USERPROFILE=str(self.root),
+                   HOME=str(self.root), CODEX_HOME=str(self.root / ".codex"))
+
+        def reject(action, key, raw):
+            result = subprocess.run([sys.executable, str(TOOLS / "graph.py"), "shadow", action, key],
+                                    cwd=self.root, env=env, capture_output=True, encoding="utf-8", input=raw)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("duplicate JSON field", result.stderr)
+            self.assertNotIn("green", result.stderr)
+
+        with self.subTest(action="predict"):
+            raw = '{"presentation":["blue ink","green","orange"],' + json.dumps(CHECKED)[1:]
+            reject("predict", "abc123-1", raw)
+            self.assertEqual(self.call("status")["pending"], 0)
+        with self.subTest(action="resolve"):
+            self.add("abc123-2", dict(CHECKED, goal="another poster"))
+            reject("resolve", "abc123-2", r'{"choice":2,"choi\u0063e":1}')
+            self.assertEqual(self.call("status")["resolved"], 0)
+            self.assertEqual(self.call("status")["pending"], 1)
+
     def test_real_cli_context_and_utf8_stdin(self):
         env = dict(os.environ, VAULT_DATA=str(self.root), PYTHONUTF8="1", CODEX_THREAD_ID="demo",
                    USERPROFILE=str(self.root), HOME=str(self.root), CODEX_HOME=str(self.root / ".codex"))

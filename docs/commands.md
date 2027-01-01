@@ -161,6 +161,7 @@ details, reconstruct an old prediction, show the forecast or treat it as authori
 1. Use the open task from `context "poster" --project print` for a decision about the print
    project, even when working in a different directory. Skip if the project is uncertain.
    Automatic detection and a secondary project cannot substitute for the explicit flag.
+   Both the note path and its resolved target must fall within the project or vault-wide scope.
 2. Before asking, pipe a UTF-8 JSON object to `shadow predict abc123-1`. Replace `abc123` with
    the task ID. Increment the suffix for each new decision. Use a neutral goal and two to eight
    distinct labels with a distinct plausible benefit each. Keep personal history out of this input.
@@ -170,6 +171,7 @@ details, reconstruct an old prediction, show the forecast or treat it as authori
    {"goal":"print a poster quickly","options":[["draft","quick delivery"],["proof","accurate colors"]],"presentation":["draft","proof"]}
    ```
 
+   Both `predict` and `resolve` reject duplicate JSON fields before writing anything.
    A count, text or order mismatch rejects the request before sealing. Both forecasts are committed
    together. The response `{"sealed":"abc123-1","options":["draft","proof"]}` supplies the ordered
    labels from that same record. Send those options unchanged. This checks the outgoing payload
