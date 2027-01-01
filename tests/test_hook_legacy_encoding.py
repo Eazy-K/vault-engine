@@ -76,7 +76,7 @@ class TestLegacyStdoutEncoding(unittest.TestCase):
 
     def test_claude_delegation_warn(self):
         payload = {"session_id": "s", "prompt_id": "p", "tool_name": "Bash", "tool_input": {}}
-        for _ in range(3):
+        for _ in range(8):
             self._run("claude-hooks/delegation-warn.py", payload, expect_output=False)
         out = self._run("claude-hooks/delegation-warn.py", payload)
         self.assertIn("additionalContext", out["hookSpecificOutput"])

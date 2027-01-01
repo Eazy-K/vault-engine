@@ -109,7 +109,7 @@ class HookCase(unittest.TestCase):
             "context-warn": ("context-warn.py", [
                 {"session_id": s, "transcript_path": str(self.ctx_transcript)}],
                 {"VAULT_CONTEXT_WARN": "1000"}),
-            "delegation-warn": ("delegation-warn.py", [bash] * 4, {}),
+            "delegation-warn": ("delegation-warn.py", [bash] * 9, {}),
             "delegation-flush": ("delegation-warn.py", [
                 bash, {"session_id": s, "prompt_id": "p1", "hook_event_name": "Stop"}], {}),
             "subagent-log": ("subagent-log.py", [
