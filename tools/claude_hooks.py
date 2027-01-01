@@ -164,7 +164,7 @@ def _load(path: Path) -> dict:
     if not path.exists():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8") or "{}")
+        data = json.loads(path.read_text(encoding="utf-8-sig") or "{}")
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -539,15 +539,19 @@ def merge_permission_status(settings_path: Path | None = None) -> tuple[str, str
     return "OK", f"no allow rule for gh pr merge / git merge ({settings_path})"
 
 
-def deny_permission_status(settings_path: Path | None = None) -> tuple[str, str]:
-    """("OK"|"WARN", message) for `doctor`: `permissions.deny` should block
-    `gh pr merge` so workers and the orchestrator cannot merge (ADR 0014)."""
-    settings_path = settings_path or default_settings()
-    perms = _load(settings_path).get("permissions", {})
+def has_merge_deny(path: Path) -> bool:
+    """Check the same rule in a Claude settings template or an installed file."""
+    perms = _load(path).get("permissions", {})
     perms = perms if isinstance(perms, dict) else {}
     deny = perms.get("deny")
-    if any(isinstance(r, str) and r.startswith("Bash(gh pr merge")
-           for r in (deny if isinstance(deny, list) else [])):
+    return isinstance(deny, list) and any(
+        rule in ("Bash(gh pr merge:*)", "Bash(gh pr merge *)") for rule in deny)
+
+
+def deny_permission_status(settings_path: Path | None = None) -> tuple[str, str]:
+    """Check the installed deny rule when the active template requires it."""
+    settings_path = settings_path or default_settings()
+    if has_merge_deny(settings_path):
         return "OK", f"deny rule for gh pr merge present ({settings_path})"
     return "WARN", (f"permissions.deny lacks Bash(gh pr merge:*) ({settings_path}); fix: "
                      f'python "{g.ENGINE / "tools" / "graph.py"}" user-config --install')
